@@ -162,4 +162,8 @@ test('CLI start --last copies weights from last run while keeping template targe
   const next = cli('start', 'Push A', '--last', '--at', '2026-10-15T07:00:00+10:00', '--tz', 'Australia/Brisbane');
   const shown = cli('show', next);
   assert.match(shown, /normal\s+85 kg × 0\s+-\s+target 8 reps[\s\S]*normal\s+85 kg × 0\s+-\s+target 8 reps/);
+  cli('discard', next);
+  assert.throws(() => cli('start', '--last'), /requires a template/);
+  assert.throws(() => cli('start', '--last', '--from', first), /requires a template/);
+  assert.throws(() => cli('start', 'Push A', '--last', '--from', first), /not both/);
 });

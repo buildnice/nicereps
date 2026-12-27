@@ -220,6 +220,7 @@ export const startWorkout = (
 ) =>
   transaction(db, () => {
     if (templateId && fromWorkoutId) throw new Error('Start from a template or a workout, not both');
+    if (numbers === 'last' && !templateId) throw new Error('Repeating the last session requires a template');
     if (unfinishedWorkouts(db).length) throw new Error('Finish or discard the unfinished workout first');
     const from = fromWorkoutId ? getWorkout(db, fromWorkoutId) : undefined;
     const ownerTemplateId = from ? from.templateId : templateId;
