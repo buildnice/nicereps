@@ -697,6 +697,20 @@ test('workoutDelta compares against previous template or case-insensitive name m
   const otherRun = addFinished(db, '2026-10-13', { template: otherTpl, sets: [{ exerciseId: bench, weight: 50, reps: 5 }] });
   renameWorkout(db, otherRun, 'Push A');
   assert.equal(workoutDelta(db, otherRun), null);
+
+  // Bodyweight delta uses each workout's own date for bodyweight lookup (not latest measurement for both)
+  const pullups = db.all("SELECT id FROM exercise WHERE source = 'Pullups'")[0].id as string;
+  logBodyWeight(db, 70, '2026-01-01');
+  logBodyWeight(db, 80, '2026-02-01');
+  const bw1 = addFinished(db, '2026-01-10', { name: 'Calisthenics', sets: [{ exerciseId: pullups, weight: 0, reps: 10 }] });
+  const bw2 = addFinished(db, '2026-02-10', { name: 'Calisthenics', sets: [{ exerciseId: pullups, weight: 0, reps: 10 }] });
+  assert.deepEqual(workoutDelta(db, bw2), {
+    prevWorkoutId: bw1,
+    prevDate: '2026-01-10',
+    prevName: 'Calisthenics',
+    volumeDiff: 100,
+    setsDiff: 0,
+  });
 });
 
 test('formatWorkoutText renders header, check-in, set types, RPE/RIR, PRs, comments, and all modes', () => {

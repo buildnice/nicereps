@@ -19,7 +19,7 @@ const checkSet = <T extends PlannedSet>(set: T) => {
   if (!(Number.isFinite(set.weight) && set.weight >= 0 && Number.isInteger(set.reps) && set.reps >= 0 && whole(set.targetReps) && whole(set.targetRepsMax)))
     throw new Error('Weight and reps must be non-negative numbers');
   const minTarget = 'completed' in set ? set.targetReps : set.reps;
-  if (set.targetRepsMax != null && minTarget != null && set.targetRepsMax > 0 && set.targetRepsMax < minTarget)
+  if (set.targetRepsMax != null && minTarget != null && set.targetRepsMax < minTarget)
     throw new Error('Max target reps must be at least target reps');
   if (![set.duration, set.rounds, set.recovery, set.rest].every(whole) || !amount(set.distance))
     throw new Error('Durations, rounds and distance must be non-negative numbers');
@@ -252,6 +252,14 @@ const supersetSignature = (exercises: { superset: string | null }[]) => {
   });
 };
 
+const alignTemplateSets = <T extends { type: q.SetType }, W extends { type: q.SetType }>(templateSets: T[], workoutSets: W[]): (W | undefined)[] => {
+  const warmups = workoutSets.filter((s) => s.type === 'warm-up');
+  const working = workoutSets.filter((s) => s.type !== 'warm-up');
+  let wi = 0;
+  let ni = 0;
+  return templateSets.map((ts) => (ts.type === 'warm-up' ? warmups[wi++] : working[ni++]));
+};
+
 export const workoutDiffersFromTemplate = (
   db: Db,
   workoutId: string,
@@ -297,10 +305,11 @@ export const workoutDiffersFromTemplate = (
     seen.set(te.exerciseId, idx + 1);
     const we = byExercise.get(te.exerciseId)?.[idx];
     if (!we) continue;
-    const count = Math.min(te.sets.length, we.sets.length);
-    for (let j = 0; j < count; j++) {
+    const aligned = alignTemplateSets(te.sets, we.sets);
+    for (let j = 0; j < te.sets.length; j++) {
       const ts = te.sets[j];
-      const ws = we.sets[j];
+      const ws = aligned[j];
+      if (!ws) continue;
       const wReps = ws.reps || ws.targetReps || 0;
       if (
         ws.weight !== ts.weight ||
@@ -363,11 +372,12 @@ export const updateTemplateFromWorkout = (db: Db, workoutId: string, mode: 'both
     seen.set(te.exerciseId, idx + 1);
     const we = byExercise.get(te.exerciseId)?.[idx];
     if (!we) return { exerciseId: te.exerciseId, superset: te.superset, sets: te.sets };
+    const aligned = alignTemplateSets(te.sets, we.sets);
     return {
       exerciseId: te.exerciseId,
       superset: te.superset,
       sets: te.sets.map((ts, j) => {
-        const ws = we.sets[j];
+        const ws = aligned[j];
         if (!ws) return ts;
         const touched =
           ws.completed ||

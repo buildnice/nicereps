@@ -757,14 +757,19 @@ try {
     case 'warmups': {
       const unit = ops.weightUnit(db);
       const working = num(args[0]);
-      const maybeScheme = args[1] && args[1] in warmups.warmupSchemes ? (args[1] as warmups.WarmupScheme) : undefined;
+      const hasTwo = args[1] !== undefined && args[2] !== undefined;
+      const maybeScheme = !hasTwo && args[1] && args[1] in warmups.warmupSchemes ? (args[1] as warmups.WarmupScheme) : undefined;
       const exName = maybeScheme ? undefined : args[1];
-      const scheme = maybeScheme ?? (args[2] as warmups.WarmupScheme | undefined) ?? ((ops.getSetting(db, 'warmupScheme') as warmups.WarmupScheme | undefined) ?? 'standard');
+      const rawScheme = maybeScheme ?? args[2] ?? ((ops.getSetting(db, 'warmupScheme') as warmups.WarmupScheme | undefined) ?? 'standard');
+      if (!(rawScheme in warmups.warmupSchemes))
+        throw new Error(`Warm-up scheme must be one of: ${Object.keys(warmups.warmupSchemes).join(', ')}`);
+      const scheme = rawScheme as warmups.WarmupScheme;
       const ex = exName ? ops.listExercises(db).find((e) => e.name === exName) : undefined;
       if (exName && !ex) throw new Error(`Not found: ${exName}`);
       const kit = ex ? ops.exerciseKit(db, unit, ex) : ops.kit(db, unit);
       const plan = warmups.generateWarmups(working, unit, { kit, scheme });
       if (values['apply-to']) {
+        if (!plan.length) throw new Error('No warm-up sets generated for this working weight');
         const ids = warmups.applyWarmups(db, values['apply-to'], plan);
         console.log(`applied  ${ids.length} warm-ups`);
       }
@@ -776,7 +781,11 @@ try {
       const unit = ops.weightUnit(db);
       const weight = num(args[0]);
       const reps = num(args[1]);
-      const formula = (args[2] as calc.Formula | undefined) ?? 'epley';
+      const validFormulas: readonly calc.Formula[] = ['epley', 'brzycki', 'lombardi'];
+      const rawFormula = args[2] ?? 'epley';
+      if (!validFormulas.includes(rawFormula as calc.Formula))
+        throw new Error(`Formula must be one of: ${validFormulas.join(', ')}`);
+      const formula = rawFormula as calc.Formula;
       const rpe = values.rpe !== undefined ? num(values.rpe) : undefined;
       const est = calc.estimate1rm(weight, reps, { formula, rpe });
       console.log(`1RM (${formula})  ${est.toFixed(1)} ${unit}`);
@@ -804,7 +813,11 @@ try {
     case 'readiness': {
       const day = args[0] ?? localDate(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
       const r = analytics.readinessSummary(db, day);
-      console.log(`check-ins ${r.count}  sleep ${r.avgSleep ?? '-'}  feeling ${r.avgFeel ?? '-'}  energy ${r.avgEnergy ?? '-'}`);
+      const unit = ops.weightUnit(db);
+      const parts = [`check-ins ${r.count}`, `sleep ${r.avgSleep ?? '-'}`, `feeling ${r.avgFeel ?? '-'}`, `energy ${r.avgEnergy ?? '-'}`];
+      if (r.highReadinessAvgVolume != null) parts.push(`high-readiness avg ${wholeIn(r.highReadinessAvgVolume, unit)} ${unit}`);
+      if (r.lowReadinessAvgVolume != null) parts.push(`low-readiness avg ${wholeIn(r.lowReadinessAvgVolume, unit)} ${unit}`);
+      console.log(parts.join('  '));
       break;
     }
     case 'search-workouts': {
@@ -825,11 +838,15 @@ try {
       break;
     }
     case 'library': {
+      const validScopes = ['all', 'recent', 'custom'] as const;
+      const rawScope = values.scope ?? 'all';
+      if (!(validScopes as readonly string[]).includes(rawScope))
+        throw new Error(`Scope must be one of: ${validScopes.join(', ')}`);
       const items = library.searchLibrary(db, {
         query: args.join(' '),
         muscle: values.muscle ?? null,
         equipment: (values.equipment as library.EquipmentGroup | undefined) ?? null,
-        scope: (values.scope as 'all' | 'recent' | 'custom' | undefined) ?? 'all',
+        scope: rawScope as 'all' | 'recent' | 'custom',
         limit: 50,
       });
       for (const e of items)

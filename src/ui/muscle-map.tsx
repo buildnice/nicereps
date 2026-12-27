@@ -530,7 +530,7 @@ export function MuscleMap({
   const c = useColors();
   const [layoutWidth, setLayoutWidth] = useState(0);
 
-  const { volumeByMuscle, maxSets, summaryLabel } = useMemo(() => {
+  const { volumeByMuscle, maxSets, summaryLabel, a11yActions } = useMemo(() => {
     const map = new Map<string, { sets: number; originalName: string }>();
     for (const item of muscles) {
       if (item.sets <= 0) continue;
@@ -546,14 +546,31 @@ export function MuscleMap({
     for (const entry of map.values()) {
       if (entry.sets > peak) peak = entry.sets;
     }
-    const worked = [...muscles]
-      .filter((m) => m.sets > 0)
-      .sort((a, b) => b.sets - a.sets)
-      .map((m) => `${m.muscle} ${m.sets} ${m.sets === 1 ? 'set' : 'sets'}`);
+    const sorted = [...muscles].filter((m) => m.sets > 0).sort((a, b) => b.sets - a.sets);
+    const worked = sorted.map((m) => `${m.muscle} ${m.sets} ${m.sets === 1 ? 'set' : 'sets'}`);
     const base = worked.length ? `Muscle heatmap: ${worked.join(', ')}` : 'Muscle heatmap: no worked muscles yet';
     const summary = selected ? `${base}. Selected: ${selected}` : base;
-    return { volumeByMuscle: map, maxSets: peak, summaryLabel: summary };
-  }, [muscles, selected]);
+    const actions: { name: string; label: string }[] = [];
+    if (onSelect) {
+      const seen = new Set<string>();
+      for (const item of sorted) {
+        const key = item.muscle.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const isSel = matchesSelected(item.muscle, selected);
+        actions.push({
+          name: `select:${item.muscle}`,
+          label: isSel
+            ? `Clear ${item.muscle} selection`
+            : `Select ${item.muscle}, ${item.sets} ${item.sets === 1 ? 'set' : 'sets'}`,
+        });
+      }
+      if (selected && !seen.has(selected.toLowerCase())) {
+        actions.unshift({ name: `select:${selected}`, label: `Clear ${selected} selection` });
+      }
+    }
+    return { volumeByMuscle: map, maxSets: peak, summaryLabel: summary, a11yActions: actions };
+  }, [muscles, selected, onSelect]);
 
   const maxH = compact ? 172 : 244;
   const scale = layoutWidth > 0 ? Math.min(layoutWidth / SCENE_W, maxH / SCENE_H) : 0;
@@ -640,6 +657,18 @@ export function MuscleMap({
       accessible
       accessibilityRole="image"
       accessibilityLabel={summaryLabel}
+      accessibilityHint={onSelect && a11yActions.length ? 'Use actions to select a muscle group' : undefined}
+      accessibilityActions={onSelect && a11yActions.length ? a11yActions : undefined}
+      onAccessibilityAction={
+        onSelect
+          ? ({ nativeEvent }) => {
+              if (!nativeEvent.actionName.startsWith('select:')) return;
+              const muscle = nativeEvent.actionName.slice('select:'.length);
+              if (alerts().haptics) void Haptics.selectionAsync();
+              onSelect(matchesSelected(muscle, selected) ? null : muscle);
+            }
+          : undefined
+      }
       style={[styles.container, compact && styles.compact]}
     >
       {canvasElement}

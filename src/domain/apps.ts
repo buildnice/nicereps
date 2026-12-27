@@ -133,13 +133,30 @@ const sessions = (db: Db, timeZone: string) => {
   const workouts = new Map<string, Session>();
   const found = new Map<string, { reps: boolean; duration: boolean; distance: boolean }>();
   return {
-    workout: (at: string, name: string, date: string, startedAt: string, finishedAt: string, note: string | null) => {
-      let w = workouts.get(`${startedAt}\n${name}`);
+    workout: (at: string, name: string, date: string, startedAt: string, finishedAt: string, note: string | null, matchByTimestampOnly = false) => {
+      const key = matchByTimestampOnly ? startedAt : `${startedAt}\n${name}`;
+      let w = workouts.get(key);
       if (!w) {
-        const existing = db.all('SELECT id FROM workout WHERE started_at = ? AND name = ?', [startedAt, name])[0];
+        const existing = matchByTimestampOnly
+          ? db.all('SELECT id, name, date, time_zone, started_at, finished_at, note FROM workout WHERE started_at = ?', [startedAt])[0]
+          : db.all('SELECT id FROM workout WHERE started_at = ? AND name = ?', [startedAt, name])[0];
         w = { id: (existing?.id as string) ?? createId(), existing: !!existing, exercises: new Map(), supersets: {} };
-        workouts.set(`${startedAt}\n${name}`, w);
-        workout.rows.push({ at, cells: [w.id, name, date, timeZone, startedAt, finishedAt, note] });
+        workouts.set(key, w);
+        workout.rows.push({
+          at,
+          cells:
+            existing && matchByTimestampOnly
+              ? [
+                  w.id,
+                  existing.name as string,
+                  existing.date as string,
+                  existing.time_zone as string,
+                  existing.started_at as string,
+                  existing.finished_at as string | null,
+                  existing.note as string | null,
+                ]
+              : [w.id, name, date, timeZone, startedAt, finishedAt, note],
+        });
       }
       return w.existing ? null : w;
     },
@@ -374,7 +391,7 @@ export function* fromFitbod(db: Db, [header, ...lines]: (string | null)[][], tim
       ...nonNegative(numbers),
     ].filter(Boolean);
     if (bad.length) return errors.push(`${at}: ${bad.join('; ')}`);
-    const w = out.workout(at, 'Fitbod Workout', parsed!.date, parsed!.startedAt, parsed!.startedAt, null);
+    const w = out.workout(at, 'Fitbod Workout', parsed!.date, parsed!.startedAt, parsed!.startedAt, null, true);
     if (!w) return;
     const e = out.exercise(at, w, exerciseName!, exerciseName!);
     const duration = numbers['Duration(s)'];

@@ -262,7 +262,7 @@ test('CLI supports warmups, 1rm, consistency, muscle-analysis, readiness, search
   const installed = runOwn('install-pack', 'ppl');
   assert.match(installed, /Push\n.*Pull\n.*Legs \(2\)/);
 
-  // Warm-ups preview and apply-to
+  // Warm-ups preview, apply-to, empty plan guard, and exercise/scheme disambiguation
   const w = runOwn('start', '--at', '2026-10-10T07:00:00+10:00', '--tz', 'Australia/Brisbane');
   const benchWe = runOwn('add', w, 'Barbell Bench Press - Medium Grip');
   runOwn('set', benchWe, '100', '5');
@@ -270,25 +270,40 @@ test('CLI supports warmups, 1rm, consistency, muscle-analysis, readiness, search
   assert.match(warmOut, /applied  4 warm-ups/);
   assert.match(warmOut, /20 kg × 10.*bar only/);
   assert.match(runOwn('show', w), /warm-up 20 kg × 0/);
+  // Empty warm-up plan does not wipe existing uncompleted warm-ups
+  assert.throws(() => runOwn('warmups', '0', '--apply-to', benchWe), /No warm-up sets generated/);
+  assert.match(runOwn('show', w), /warm-up 20 kg × 0/);
+  // Custom exercise named like a scheme ("heavy") disambiguates when both positionals are given
+  runOwn('exercise', 'heavy', 'reps', 'chest', '', '--equipment', 'barbell');
+  const disambig = runOwn('warmups', '100', 'heavy', 'quick');
+  assert.equal(disambig.split('\n').length, 2);
+  runOwn('delete-exercise', 'heavy');
   runOwn('discard', w);
 
-  // 1RM calculator with RPE
+  // 1RM calculator with RPE and formula validation
   const rmOut = runOwn('1rm', '100', '5', 'epley', '--rpe', '8');
   assert.match(rmOut, /1RM \(epley\)  123\.3 kg/);
   assert.match(rmOut, /85%  105 kg/);
+  assert.throws(() => runOwn('1rm', '100', '5', 'brzyck'), /Formula must be one of/);
 
-  // Consistency, muscle-analysis, readiness, search-workouts, workout-text
+  // Consistency, muscle-analysis, readiness (with high/low volume comparison), search-workouts, workout-text
   assert.match(runOwn('consistency', '2026-10-06'), /streak 1w \(best 1w\)/);
   assert.match(runOwn('muscle-analysis', 'week', '2026-10-06'), /balance  Push \/ Pull  Push 11\.5 : Pull 10\.5/);
-  const latestId = runOwn('recent', '1').split('  ')[0];
-  runOwn('check-in', latestId, 'sleep', '4');
-  assert.match(runOwn('readiness', '2026-10-06'), /check-ins 1  sleep 4/);
+  const recentIds = runOwn('recent', '2').split('\n').map((l) => l.split('  ')[0]);
+  runOwn('check-in', recentIds[0], 'sleep', '5');
+  runOwn('check-in', recentIds[0], 'energy', '5');
+  runOwn('check-in', recentIds[1], 'sleep', '2');
+  runOwn('check-in', recentIds[1], 'energy', '2');
+  const readyOut = runOwn('readiness', '2026-10-06');
+  assert.match(readyOut, /check-ins 2  sleep 3\.5  feeling -  energy 3\.5/);
+  assert.match(readyOut, /high-readiness avg 3060 kg  low-readiness avg \d+ kg/);
   assert.match(runOwn('search-workouts', 'Push'), /Push A  7 sets/);
-  const txt = runOwn('workout-text', latestId);
+  const txt = runOwn('workout-text', recentIds[0]);
   assert.match(txt, /^Push A\n2026-10-06 · 60 min · 7 sets · 3,060 kg/);
 
-  // Library search, default rest, edit & delete custom exercise
+  // Library search, scope validation, default rest, edit & delete custom exercise
   assert.match(runOwn('library', '--muscle', 'chest', '--equipment', 'dumbbell'), /dumbbell/);
+  assert.throws(() => runOwn('library', '--scope', 'custmo'), /Scope must be one of/);
   runOwn('exercise-rest', 'Bench Press', '150');
   assert.match(runOwn('library', 'Bench Press'), /Bench Press  reps  other  rest 150s/);
   runOwn('exercise', 'Temp Curl', 'reps', 'biceps', '', '--equipment', 'dumbbell', '--rest', '90');

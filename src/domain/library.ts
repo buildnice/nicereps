@@ -195,7 +195,7 @@ export const updateCustomExercise = (
       throw new Error(`An exercise named ${name} already exists`);
 
     const rest = patch.rest !== undefined ? patch.rest : (row.rest as number);
-    checkRest(rest);
+    if (patch.rest !== undefined) checkRest(rest);
 
     const mode = patch.mode !== undefined ? patch.mode : (row.mode as Mode);
     if (!modes.includes(mode)) throw new Error(`Mode must be one of: ${modes.join(', ')}`);

@@ -1,8 +1,8 @@
 import * as Haptics from 'expo-haptics';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { CaretDownIcon } from 'phosphor-react-native/src/icons/CaretDown';
 import { CaretRightIcon } from 'phosphor-react-native/src/icons/CaretRight';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { type RefObject, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 
@@ -374,7 +374,10 @@ function MuscleBalanceSection({
 
           {worked.length > 6 && (
             <Tap
-              onPress={() => setShowAll(!showAll)}
+              onPress={() => {
+                if (showAll && selectedBeyondTop) setSelected(null);
+                setShowAll(!showAll);
+              }}
               accessibilityState={{ expanded: showAll }}
               style={[styles.ghost, { borderColor: c.line }]}
             >
@@ -684,10 +687,12 @@ const milestoneTitle = (m: PrMilestone, units: Units) => {
 function LiftSettings({
   lift,
   del,
+  commitRef,
   onUpdated,
 }: {
   lift: LiftState['lift'];
   del: LiftState['del'];
+  commitRef: RefObject<(() => boolean) | null>;
   onUpdated: () => void;
 }) {
   const c = useColors();
@@ -742,7 +747,8 @@ function LiftSettings({
     }
   };
 
-  const saveCustom = () => {
+  const saveCustom = (): boolean => {
+    if (!dirty) return true;
     setEditError(null);
     setSavedNotice(false);
     try {
@@ -753,10 +759,19 @@ function LiftSettings({
       if (alerts().haptics) void Haptics.selectionAsync();
       setSavedNotice(true);
       onUpdated();
+      return true;
     } catch (e) {
       setEditError((e as Error).message);
+      return false;
     }
   };
+
+  useEffect(() => {
+    commitRef.current = saveCustom;
+    return () => {
+      if (commitRef.current === saveCustom) commitRef.current = null;
+    };
+  });
 
   const handleDelete = () => {
     if (!del.allowed) return;
@@ -767,6 +782,7 @@ function LiftSettings({
     }
     try {
       deleteCustomExercise(db, lift.id);
+      commitRef.current = null;
       router.back();
     } catch (e) {
       setEditError((e as Error).message);
@@ -820,6 +836,12 @@ function LiftSettings({
               setEditError(null);
               setSavedNotice(false);
             }}
+            onBlur={() => {
+              if (dirty) saveCustom();
+            }}
+            onSubmitEditing={() => {
+              if (dirty) saveCustom();
+            }}
             placeholder="Exercise name"
             placeholderTextColor={c.faint}
             accessibilityLabel="Exercise name"
@@ -833,6 +855,12 @@ function LiftSettings({
               setEquipText(t);
               setEditError(null);
               setSavedNotice(false);
+            }}
+            onBlur={() => {
+              if (dirty) saveCustom();
+            }}
+            onSubmitEditing={() => {
+              if (dirty) saveCustom();
             }}
             placeholder="e.g. Barbell, Dumbbell, Cable"
             placeholderTextColor={c.faint}
@@ -895,6 +923,7 @@ function LiftSettings({
 
 export function LiftDetail() {
   const c = useColors();
+  const navigation = useNavigation();
   const { units, intensityScale } = usePrototype();
   const { id, workout } = useLocalSearchParams<{ id: string; workout?: string }>();
   const [state, setState] = useState(() => readLift(id));
@@ -902,7 +931,15 @@ export function LiftDetail() {
   const [by, setBy] = useState<'weight' | 'reps'>('weight');
   const [all, setAll] = useState(false);
   const [allPrs, setAllPrs] = useState(false);
+  const commitSettingsRef = useRef<(() => boolean) | null>(null);
   useFocusEffect(useCallback(() => setState(readLift(id)), [id]));
+  useEffect(
+    () =>
+      navigation.addListener('beforeRemove', (e) => {
+        if (commitSettingsRef.current && !commitSettingsRef.current()) e.preventDefault();
+      }),
+    [navigation],
+  );
 
   if (!state) {
     return (
@@ -937,7 +974,10 @@ export function LiftDetail() {
           ['history', 'History'],
           ['records', 'Records'],
         ]}
-        onChange={setTab}
+        onChange={(next) => {
+          if (next !== tab && commitSettingsRef.current && !commitSettingsRef.current()) return;
+          setTab(next);
+        }}
         style={{ marginTop: space.m }}
       />
       {tab === 'history' ? (
@@ -1088,7 +1128,7 @@ export function LiftDetail() {
             <ExerciseNote exerciseId={lift.id} name={lift.name} note={lift.note} />
           </Section>
 
-          <LiftSettings key={lift.id} lift={lift} del={del} onUpdated={() => setState(readLift(id))} />
+          <LiftSettings key={lift.id} lift={lift} del={del} commitRef={commitSettingsRef} onUpdated={() => setState(readLift(id))} />
         </>
       )}
     </Page>

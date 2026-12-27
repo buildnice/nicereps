@@ -18,6 +18,7 @@ import {
   type Formula,
 } from '@/domain/calculators';
 import { kitOptions, loadPlates, type Kit } from '@/domain/plates';
+import { convert } from '@/domain/rules';
 import * as ops from '@/domain/workouts';
 import { db } from '@/platform/db';
 import { alerts } from '@/platform/notifications';
@@ -183,14 +184,18 @@ export function Calculators() {
   const [tab, setTab] = useState<CalcTab>(params.tab === 'plates' ? 'plates' : 'onerm');
   const [formula, setFormula] = useState<Formula>('epley');
 
-  const defaultWeight = parsedParamOneRm ? fmtWeight(parsedParamOneRm) : unit === 'kg' ? '100' : '225';
+  const defaultWeightNum = parsedParamOneRm ?? (unit === 'kg' ? 100 : 225);
+  const defaultWeight = fmtWeight(defaultWeightNum);
+  const defaultWeightKg = convert(defaultWeightNum, unit, 'kg');
   const defaultReps = parsedParamOneRm ? '1' : '5';
 
   const [weightText, setWeightText] = useState(defaultWeight);
+  const [weightKg, setWeightKg] = useState<number | null>(defaultWeightKg);
   const [repsText, setRepsText] = useState(defaultReps);
   const [intensityText, setIntensityText] = useState('');
 
   const [plateWeightText, setPlateWeightText] = useState(defaultWeight);
+  const [plateWeightKg, setPlateWeightKg] = useState<number | null>(defaultWeightKg);
   const [selectedBar, setSelectedBar] = useState<number>(defaultBar);
   const [lastUnit, setLastUnit] = useState(unit);
   if (lastUnit !== unit) {
@@ -199,7 +204,39 @@ export function Calculators() {
     setLastUnit(unit);
     setSettingsKit(nextKit);
     setSelectedBar(nextExKit?.bar ?? nextKit.bar);
+    if (weightKg != null) {
+      setWeightText(fmtWeight(convert(weightKg, 'kg', unit)));
+    } else {
+      const parsedW = parse(weightText);
+      if (parsedW != null) {
+        const kgVal = convert(parsedW, lastUnit, 'kg');
+        setWeightKg(kgVal);
+        setWeightText(fmtWeight(convert(kgVal, 'kg', unit)));
+      }
+    }
+    if (plateWeightKg != null) {
+      setPlateWeightText(fmtWeight(convert(plateWeightKg, 'kg', unit)));
+    } else {
+      const parsedP = parse(plateWeightText);
+      if (parsedP != null) {
+        const kgVal = convert(parsedP, lastUnit, 'kg');
+        setPlateWeightKg(kgVal);
+        setPlateWeightText(fmtWeight(convert(kgVal, 'kg', unit)));
+      }
+    }
   }
+
+  const commitWeight = (next: string) => {
+    setWeightText(next);
+    const parsedW = parse(next);
+    setWeightKg(parsedW != null ? convert(parsedW, unit, 'kg') : null);
+  };
+
+  const commitPlateWeight = (next: string) => {
+    setPlateWeightText(next);
+    const parsedP = parse(next);
+    setPlateWeightKg(parsedP != null ? convert(parsedP, unit, 'kg') : null);
+  };
 
   const barChoices = useMemo(() => {
     const set = new Set<number>(kitOptions[unit].bars);
@@ -254,14 +291,14 @@ export function Calculators() {
 
   const openInPlateLoader = (target: number) => {
     if (alerts().haptics) void Haptics.selectionAsync();
-    setPlateWeightText(fmtWeight(target));
+    commitPlateWeight(fmtWeight(target));
     setTab('plates');
   };
 
   const stepPlateTarget = (delta: number) => {
     if (alerts().haptics) void Haptics.selectionAsync();
     const next = Math.max(0, Math.round((plateTarget + delta) * 100) / 100);
-    setPlateWeightText(fmtWeight(next));
+    commitPlateWeight(fmtWeight(next));
   };
 
   const formulaInfo = formulas.find((f) => f.key === formula)!;
@@ -283,7 +320,7 @@ export function Calculators() {
                 unit={unit}
                 text={weightText}
                 decimal
-                onCommit={setWeightText}
+                onCommit={commitWeight}
               />
               <KeypadField
                 label="Reps"
@@ -354,7 +391,7 @@ export function Calculators() {
                 <View style={styles.subHead}>
                   <Txt variant="caps" tone="muted">Back-off sets</Txt>
                   <Txt variant="small" tone="muted">
-                    {enteredReps === 1 ? 'from 1RM' : `from ${fmtWeight(enteredWeight)} ${unit}`}
+                    {Math.abs(oneRm - enteredWeight) < 0.05 ? 'from 1RM' : `from ${fmtWeight(enteredWeight)} ${unit}`}
                   </Txt>
                 </View>
                 <View style={styles.backoffRow}>
@@ -478,7 +515,7 @@ export function Calculators() {
                 unit={unit}
                 text={plateWeightText}
                 decimal
-                onCommit={setPlateWeightText}
+                onCommit={commitPlateWeight}
                 style={styles.stepperField}
               />
 

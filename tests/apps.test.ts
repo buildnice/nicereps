@@ -10,7 +10,7 @@ import { strToU8, zipSync } from 'fflate';
 import { openDb, readDb } from '../cli/db.ts';
 import { matchExercises } from '../src/domain/apps.ts';
 import { applyImport, applyImportSteps, parseCsv, previewImport, readImport, readImportSteps } from '../src/domain/portability.ts';
-import { createExercise, setSetting } from '../src/domain/workouts.ts';
+import { createExercise, renameWorkout, setSetting } from '../src/domain/workouts.ts';
 
 const header = '"Workout #";"Date";"Workout Name";"Duration (sec)";"Exercise Name";"Set Order";"Weight (kg)";"Reps";"RPE";"Distance (meters)";"Seconds";"Notes";"Workout Notes"';
 const strong = (lines: string[], head = header) => strToU8([head, ...lines].join('\n') + '\n');
@@ -499,6 +499,13 @@ test('a Fitbod metric CSV imports warm-ups, weights, duration, distance and note
   assert.deepEqual(again.counts.workout, { new: 0, duplicates: 0, unchanged: 3 });
   assert.equal(again.counts.workout_set.new, 0);
   assert.deepEqual(again.unmatched, []);
+
+  // Renaming an imported Fitbod workout still prevents duplicating it on re-import
+  const firstId = db.all('SELECT id FROM workout ORDER BY started_at LIMIT 1')[0].id as string;
+  renameWorkout(db, firstId, 'Upper Body Push');
+  const afterRename = previewImport(db, readImport(db, [csv], 'Australia/Sydney'));
+  assert.deepEqual(afterRename.counts.workout, { new: 0, duplicates: 0, unchanged: 3 });
+  assert.equal(afterRename.counts.workout_set.new, 0);
 });
 
 test('a Fitbod imperial export keeps lb units, and missing columns or bad rows are rejected', () => {

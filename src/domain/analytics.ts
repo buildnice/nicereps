@@ -944,7 +944,7 @@ export type WorkoutDelta = {
 
 export const workoutDelta = (db: Db, workoutId: string): WorkoutDelta | null => {
   const cur = db.all(
-    `SELECT id, template_id, name, date, started_at, ${bwKgSql('date')} AS bw_kg FROM workout WHERE id = ?`,
+    `SELECT w.id, w.template_id, w.name, w.date, w.started_at, ${bwKgSql('w.date')} AS bw_kg FROM workout w WHERE w.id = ?`,
     [workoutId],
   )[0];
   if (!cur) throw new Error(`Not found: ${workoutId}`);
@@ -956,19 +956,19 @@ export const workoutDelta = (db: Db, workoutId: string): WorkoutDelta | null => 
 
   const prev = templateId
     ? db.all(
-        `SELECT id, date, name, ${bwKgSql('date')} AS bw_kg
-         FROM workout
-         WHERE id != ? AND finished_at IS NOT NULL AND (date, started_at) < (?, ?)
-           AND (template_id = ? OR (template_id IS NULL AND LOWER(name) = LOWER(?)))
-         ORDER BY date DESC, started_at DESC LIMIT 1`,
+        `SELECT w.id, w.date, w.name, ${bwKgSql('w.date')} AS bw_kg
+         FROM workout w
+         WHERE w.id != ? AND w.finished_at IS NOT NULL AND (w.date, w.started_at) < (?, ?)
+           AND (w.template_id = ? OR (w.template_id IS NULL AND LOWER(w.name) = LOWER(?)))
+         ORDER BY w.date DESC, w.started_at DESC LIMIT 1`,
         [workoutId, date, startedAt, templateId, name],
       )[0]
     : db.all(
-        `SELECT id, date, name, ${bwKgSql('date')} AS bw_kg
-         FROM workout
-         WHERE id != ? AND finished_at IS NOT NULL AND (date, started_at) < (?, ?)
-           AND LOWER(name) = LOWER(?)
-         ORDER BY date DESC, started_at DESC LIMIT 1`,
+        `SELECT w.id, w.date, w.name, ${bwKgSql('w.date')} AS bw_kg
+         FROM workout w
+         WHERE w.id != ? AND w.finished_at IS NOT NULL AND (w.date, w.started_at) < (?, ?)
+           AND LOWER(w.name) = LOWER(?)
+         ORDER BY w.date DESC, w.started_at DESC LIMIT 1`,
         [workoutId, date, startedAt, name],
       )[0];
 

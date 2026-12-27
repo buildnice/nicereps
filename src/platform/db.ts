@@ -12,7 +12,7 @@ export const db: Db = {
 };
 
 db.run('PRAGMA journal_mode = WAL');
-db.run('PRAGMA synchronous = NORMAL');
+db.run('PRAGMA synchronous = FULL');
 migrate(db);
 
 // Import steps hold a transaction across yields, so imports, exports, backups and health sync take turns.

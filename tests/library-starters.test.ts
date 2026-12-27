@@ -295,6 +295,12 @@ test('updateCustomExercise edits custom exercises, enforces validation, and reje
   // Other fields remain editable even when in use
   updateCustomExercise(db, customId, { name: 'Landmine Hold', rest: 60 });
   assert.equal(searchLibrary(db, { scope: 'custom' })[0].name, 'Landmine Hold');
+
+  // Existing rest > 3600 created via createExercise is preserved on unrelated edits
+  const longRestId = createExercise(db, 'Long Rest Lift', [{ muscle: 'quads', role: 'primary' }], { rest: 4000 });
+  updateCustomExercise(db, longRestId, { name: 'Long Rest Squat', equipment: 'barbell' });
+  assert.equal(searchLibrary(db, { query: 'Long Rest Squat', scope: 'custom' })[0].rest, 4000);
+  assert.throws(() => updateCustomExercise(db, longRestId, { rest: 4000 }), /0 and 3600/);
 });
 
 test('canDeleteExercise and deleteCustomExercise protect catalog and in-use exercises', () => {

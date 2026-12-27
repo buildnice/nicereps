@@ -123,10 +123,20 @@ export const templates = (db: Db) =>
     .all('SELECT t.id, t.name, t.folder, COUNT(te.id) AS count FROM template t LEFT JOIN template_exercise te ON te.template_id = t.id GROUP BY t.id ORDER BY t.folder IS NOT NULL, t.folder COLLATE NOCASE, t.name')
     .map((t) => ({ id: t.id as string, name: t.name as string, folder: (t.folder as string | null) ?? null, count: t.count as number }));
 
-export const templateFolders = (db: Db): string[] =>
-  db
-    .all("SELECT DISTINCT folder FROM template WHERE folder IS NOT NULL AND folder != '' ORDER BY folder COLLATE NOCASE")
-    .map((r) => r.folder as string);
+export const templateFolders = (db: Db): string[] => {
+  const rows = db.all("SELECT folder FROM template WHERE folder IS NOT NULL AND folder != '' ORDER BY folder COLLATE NOCASE, name");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rows) {
+    const folder = r.folder as string;
+    const key = folder.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(folder);
+    }
+  }
+  return out;
+};
 
 export const templateId = (db: Db, name: string) => one(db, 'SELECT id FROM template WHERE name = ?', [name]).id as string;
 

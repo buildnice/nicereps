@@ -575,10 +575,15 @@ test('targetRepsMax rep-range progression requires hitting max reps and preserve
     [15, null],
   );
 
-  // Invalid targetRepsMax < targetReps is rejected
+  // Invalid targetRepsMax < targetReps is rejected (including 0 when targetReps > 0)
   assert.throws(() => correctSet(db, sAdded2, { targetReps: 12, targetRepsMax: 8 }), /Max target reps/);
+  assert.throws(() => correctSet(db, sAdded2, { targetReps: 8, targetRepsMax: 0 }), /Max target reps/);
   assert.throws(
     () => createTemplate(db, 'Bad Range', [{ exerciseId: benchId, sets: [{ type: 'normal', weight: 80, reps: 12, targetRepsMax: 8 }] }]),
+    /Max target reps/,
+  );
+  assert.throws(
+    () => createTemplate(db, 'Bad Zero Max', [{ exerciseId: benchId, sets: [{ type: 'normal', weight: 80, reps: 8, targetRepsMax: 0 }] }]),
     /Max target reps/,
   );
 });

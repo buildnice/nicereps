@@ -166,7 +166,7 @@ function Detail({ w, from }: { w: Summary; from?: string }) {
     try {
       ops.updateTemplateFromWorkout(db, w.id, mode);
       setTemplateNotice(`Updated template ${templateDiff.templateName}`);
-      setTemplateDiff(null);
+      setTemplateDiff(ops.workoutDiffersFromTemplate(db, w.id));
       setUpdatingTemplate(false);
     } catch (e) {
       setTemplateNotice((e as Error).message);
@@ -251,9 +251,11 @@ function Detail({ w, from }: { w: Summary; from?: string }) {
               <Tap onPress={() => applyTemplateUpdate('both')} style={[styles.action, { backgroundColor: c.accent }]}>
                 <Txt variant="label" tone="onAccent">Update exercises &amp; numbers</Txt>
               </Tap>
-              <Tap onPress={() => applyTemplateUpdate('values')} style={[styles.action, { borderWidth: 1, borderColor: c.line }]}>
-                <Txt variant="label">Update weights &amp; reps only</Txt>
-              </Tap>
+              {templateDiff.valuesChanged && (
+                <Tap onPress={() => applyTemplateUpdate('values')} style={[styles.action, { borderWidth: 1, borderColor: c.line }]}>
+                  <Txt variant="label">Update weights &amp; reps only</Txt>
+                </Tap>
+              )}
             </Animated.View>
           )}
         </View>

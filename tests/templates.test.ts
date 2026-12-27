@@ -460,4 +460,40 @@ test('updateTemplateFromWorkout supports both and values modes without mutating 
   // Workout without templateId is rejected
   const standalone = ops.logWorkout(db, '2026-10-08');
   assert.throws(() => ops.updateTemplateFromWorkout(db, standalone), /not started from a template/);
+
+  // Prepended warm-ups must not overwrite working-set targets in values-only update
+  const benchId = exerciseId(db, 'Bench Press');
+  const heavyTpl = ops.createTemplate(db, 'Heavy Bench', [
+    { exerciseId: benchId, sets: [{ type: 'normal', weight: 100, reps: 5 }] },
+  ], 'PPL');
+  ops.createTemplate(db, 'Heavy Pull', [{ exerciseId: benchId, sets: [{ type: 'normal', weight: 80, reps: 8 }] }], 'ppl');
+  assert.deepEqual(ops.listTemplateFolders(db), ['Core Split', 'PPL']);
+
+  const warmRun = ops.startWorkout(db, { templateId: heavyTpl, now: new Date('2026-10-10T07:00:00Z'), timeZone: 'UTC' });
+  const warmWe = ops.getWorkout(db, warmRun).exercises[0];
+  const origSetId = warmWe.sets[0].id;
+  // Insert two warm-ups ahead of the working set
+  const w1 = ops.addSet(db, warmWe.id, { type: 'warm-up', weight: 50, reps: 8, completed: true });
+  const w2 = ops.addSet(db, warmWe.id, { type: 'warm-up', weight: 75, reps: 4, completed: true });
+  db.run('UPDATE workout_set SET position = CASE id WHEN ? THEN 0 WHEN ? THEN 1 ELSE 2 END WHERE workout_exercise_id = ?', [w1, w2, warmWe.id]);
+  ops.correctSet(db, origSetId, { weight: 105, reps: 5, completed: true });
+  ops.finishWorkout(db, warmRun);
+
+  assert.deepEqual(ops.workoutDiffersFromTemplate(db, warmRun), {
+    templateId: heavyTpl,
+    templateName: 'Heavy Bench',
+    structureChanged: true,
+    valuesChanged: true,
+  });
+  ops.updateTemplateFromWorkout(db, warmRun, 'values');
+  assert.deepEqual(
+    ops.getTemplate(db, heavyTpl).exercises[0].sets.map((s) => [s.type, s.weight, s.reps]),
+    [['normal', 105, 5]],
+  );
+  assert.deepEqual(ops.workoutDiffersFromTemplate(db, warmRun), {
+    templateId: heavyTpl,
+    templateName: 'Heavy Bench',
+    structureChanged: true,
+    valuesChanged: false,
+  });
 });
