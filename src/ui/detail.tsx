@@ -1,11 +1,10 @@
-import { Canvas, Circle, Path, Skia } from '@shopify/react-native-skia';
+import { Canvas, Circle, Line, Path, Skia, vec } from '@shopify/react-native-skia';
 import { router, useLocalSearchParams } from 'expo-router';
-import { CaretDownIcon } from 'phosphor-react-native/src/icons/CaretDown';
 import { CaretRightIcon } from 'phosphor-react-native/src/icons/CaretRight';
-import { type RefObject, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, { FadeIn, useAnimatedReaction, useDerivedValue, useSharedValue } from 'react-native-reanimated';
+import Animated, { FadeInDown, ReduceMotion, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { convert, recordedFields } from '@/domain/rules';
@@ -15,6 +14,7 @@ import { db } from '@/platform/db';
 
 import { MuscleBreakdown, parseDate, Section } from './home';
 import { Page } from './measurements';
+import { EASE_OUT, ENTER_EXPAND, hapticSelection, TRANSITION_ROTATE } from './motion';
 import { Choice, clock, describeSet, Icon, inUnit, noteInput, radius, space, Tap, Txt, type, useColors, usePrototype } from './theme';
 import { fieldNames, fieldText } from './workout';
 
@@ -252,14 +252,29 @@ export function Tiles({ w }: { w: Pick<Summary, 'minutes' | 'sets' | 'volume' | 
   const { units } = usePrototype();
   const volume = convert(w.volume, 'kg', units.weight);
   const [amount, unit] = units.weight === 'kg' && volume >= 1000 ? [(volume / 1000).toFixed(1), 't'] : [Math.round(volume).toLocaleString('en'), units.weight];
+  const items = [
+    ...(w.minutes > 0 ? [{ label: 'Duration', value: String(w.minutes), unit: 'min' }] : []),
+    { label: 'Working sets', value: String(w.sets) },
+    { label: 'Volume', value: amount, unit },
+    { label: 'Records', value: w.records ? `${w.records} ◆` : '0', inverted: w.records > 0, spoken: String(w.records) },
+  ];
   return (
     <View style={styles.tiles}>
-      {w.minutes > 0 && <Tile label="Duration" value={String(w.minutes)} unit="min" />}
-      <Tile label="Working sets" value={String(w.sets)} />
-      <Tile label="Volume" value={amount} unit={unit} />
-      <Tile label="Records" value={w.records ? `${w.records} ◆` : '0'} inverted={w.records > 0} spoken={String(w.records)} />
+      {items.map((item, index) => (
+        <Tile key={item.label} index={index} {...item} />
+      ))}
     </View>
   );
+}
+
+function VerticalBar({ height, color, index }: { height: number; color: string; index: number }) {
+  const reduced = useReducedMotion();
+  const grow = useSharedValue(reduced ? 1 : 0);
+  useEffect(() => {
+    grow.set(reduced ? 1 : withDelay(index * 45, withTiming(1, { duration: 420, easing: EASE_OUT })));
+  }, [index, reduced, grow]);
+  const barStyle = useAnimatedStyle(() => ({ transform: [{ scaleY: grow.get() }] }));
+  return <Animated.View style={[styles.bar, { height, backgroundColor: color }, barStyle]} />;
 }
 
 export function MusclesWorked({ muscles: all }: { muscles: Summary['muscles'] }) {
@@ -276,13 +291,16 @@ export function MusclesWorked({ muscles: all }: { muscles: Summary['muscles'] })
         {muscles.map((m, i) => (
           <Tap
             key={m.muscle}
-            onPress={() => setOpen(open === m.muscle ? null : m.muscle)}
+            onPress={() => {
+              hapticSelection();
+              setOpen(open === m.muscle ? null : m.muscle);
+            }}
             accessibilityState={{ expanded: open === m.muscle }}
             accessibilityLabel={`${m.muscle}, ${m.sets} set${m.sets === 1 ? '' : 's'}`}
             style={styles.barColumn}
           >
             <Txt variant="label">{m.sets}</Txt>
-            <View style={[styles.bar, { height: Math.max(6, (m.sets / top) * 96), backgroundColor: c.heat[Math.max(1, 4 - i)] }]} />
+            <VerticalBar height={Math.max(6, (m.sets / top) * 96)} color={c.heat[Math.max(1, 4 - i)]} index={i} />
           </Tap>
         ))}
       </View>
@@ -299,17 +317,26 @@ export function MusclesWorked({ muscles: all }: { muscles: Summary['muscles'] })
   );
 }
 
-function Tile({ label, value, unit, inverted, spoken = value }: { label: string; value: string; unit?: string; inverted?: boolean; spoken?: string }) {
+function Tile({ label, value, unit, inverted, spoken = value, index = 0 }: { label: string; value: string; unit?: string; inverted?: boolean; spoken?: string; index?: number }) {
   const c = useColors();
   const tone = inverted ? 'onAccent' : 'text';
+  const entering = useMemo(
+    () =>
+      FadeInDown.duration(240)
+        .delay(index * 45)
+        .easing(EASE_OUT)
+        .withInitialValues({ opacity: 0, transform: [{ translateY: 10 }] })
+        .reduceMotion(ReduceMotion.System),
+    [index],
+  );
   return (
-    <View style={[styles.tile, { backgroundColor: inverted ? c.accent : c.surface }]} accessible accessibilityLabel={`${label}, ${spoken}${unit ? ` ${unit}` : ''}`}>
+    <Animated.View entering={entering} style={[styles.tile, { backgroundColor: inverted ? c.accent : c.surface }]} accessible accessibilityLabel={`${label}, ${spoken}${unit ? ` ${unit}` : ''}`}>
       <Txt variant="meta" tone={inverted ? 'onAccent' : 'muted'}>{label}</Txt>
       <Txt variant="title" tone={tone} style={{ marginTop: space.s }}>
         {value}
         {unit && <Txt variant="value" tone={tone}>{unit}</Txt>}
       </Txt>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -377,11 +404,13 @@ function ExerciseCard({ exercise: e }: { exercise: Exercise }) {
         {details && (
           <Tap onPress={toggle} accessibilityState={{ expanded: open }} style={styles.more}>
             <Txt variant="meta" tone="muted" style={{ flex: 1 }}>{comments ? `${comments} comment${comments === 1 ? '' : 's'}` : 'Set details'}</Txt>
-            <Icon of={open ? CaretDownIcon : CaretRightIcon} tone="faint" />
+            <Animated.View style={[TRANSITION_ROTATE, { transform: [{ rotate: open ? '90deg' : '0deg' }] }]}>
+              <Icon of={CaretRightIcon} tone="faint" />
+            </Animated.View>
           </Tap>
         )}
         {open && (
-          <Animated.View entering={FadeIn.duration(160)}>
+          <Animated.View entering={ENTER_EXPAND}>
             {done.map((s) => (
               <View key={s.id} accessible style={[styles.detail, { borderColor: c.line }]}>
                 <Txt variant="label">{label(s)}</Txt>
@@ -399,6 +428,7 @@ function ExerciseCard({ exercise: e }: { exercise: Exercise }) {
 
 function Sparkline({ values, label, at, onAt, describe }: { values: number[]; label: string; at: number | null; onAt: (i: number | null) => void; describe: (i: number) => string }) {
   const c = useColors();
+  const reduced = useReducedMotion();
   const last = values.length - 1;
   const { points, line } = useMemo(() => {
     const min = Math.min(...values);
@@ -410,22 +440,43 @@ function Sparkline({ values, label, at, onAt, describe }: { values: number[]; la
   }, [values, last]);
   // Scrubbed index on the UI thread, -1 when idle; JS hears only index changes.
   const touched = useSharedValue(-1);
-  const cx = useDerivedValue(() => points[touched.get() < 0 ? last : touched.get()].x);
-  const cy = useDerivedValue(() => points[touched.get() < 0 ? last : touched.get()].y);
-  useAnimatedReaction(() => touched.get(), (i, prev) => {
-    if (i !== prev) scheduleOnRN(onAt, i < 0 ? null : i);
+  const cx = useDerivedValue(() => {
+    const target = points[touched.get() < 0 ? last : touched.get()].x;
+    return reduced ? target : withTiming(target, { duration: 75, easing: EASE_OUT });
   });
-  const nearest = (x: number) => {
-    'worklet';
-    return Math.min(last, Math.max(0, Math.round(((x - dot) / (sparkWidth - 2 * dot)) * last)));
-  };
+  const cy = useDerivedValue(() => {
+    const target = points[touched.get() < 0 ? last : touched.get()].y;
+    return reduced ? target : withTiming(target, { duration: 75, easing: EASE_OUT });
+  });
+  const haloR = useDerivedValue(() => withTiming(touched.get() >= 0 ? 11 : 5, { duration: 150, easing: EASE_OUT }));
+  const haloOpacity = useDerivedValue(() => withTiming(touched.get() >= 0 ? 0.22 : 0, { duration: 140, easing: EASE_OUT }));
+  const guideTop = useDerivedValue(() => vec(cx.get(), 2));
+  const guideBottom = useDerivedValue(() => vec(cx.get(), sparkHeight - 2));
+
+  useAnimatedReaction(
+    () => touched.get(),
+    (i, prev) => {
+      if (i !== prev) {
+        if (i >= 0) scheduleOnRN(hapticSelection);
+        scheduleOnRN(onAt, i < 0 ? null : i);
+      }
+    },
+  );
   // Horizontal only, so a vertical drag starting here still scrolls the page; onBegin also picks a point on a plain touch.
-  const scrub = Gesture.Pan()
-    .activeOffsetX([-10, 10])
-    .failOffsetY([-10, 10])
-    .onBegin((g) => touched.set(nearest(g.x)))
-    .onUpdate((g) => touched.set(nearest(g.x)))
-    .onFinalize(() => touched.set(-1));
+  const scrub = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-10, 10])
+        .failOffsetY([-10, 10])
+        .onBegin((g) => {
+          touched.set(Math.min(last, Math.max(0, Math.round(((g.x - dot) / (sparkWidth - 2 * dot)) * last))));
+        })
+        .onUpdate((g) => {
+          touched.set(Math.min(last, Math.max(0, Math.round(((g.x - dot) / (sparkWidth - 2 * dot)) * last))));
+        })
+        .onFinalize(() => touched.set(-1)),
+    [last, touched],
+  );
   return (
     <GestureDetector gesture={scrub}>
       <View
@@ -439,7 +490,9 @@ function Sparkline({ values, label, at, onAt, describe }: { values: number[]; la
         onAccessibilityAction={(a) => touched.set(Math.min(last, Math.max(0, (at ?? last) + (a.nativeEvent.actionName === 'increment' ? 1 : -1))))}
       >
         <Canvas style={{ width: sparkWidth, height: sparkHeight }}>
+          <Line p1={guideTop} p2={guideBottom} strokeWidth={1} color={c.text} opacity={haloOpacity} />
           <Path path={line} style="stroke" strokeWidth={4} strokeJoin="round" strokeCap="round" color={c.heat[2]} />
+          <Circle cx={cx} cy={cy} r={haloR} color={c.text} opacity={haloOpacity} />
           <Circle cx={cx} cy={cy} r={dot} color={c.text} />
         </Canvas>
       </View>
@@ -458,7 +511,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: radius.l, padding: 18, marginTop: space.m },
   bars: { flexDirection: 'row', alignItems: 'flex-end', gap: space.s, marginTop: space.l },
   barColumn: { flex: 1, alignItems: 'center', justifyContent: 'flex-end', gap: space.xs },
-  bar: { alignSelf: 'stretch', borderRadius: radius.s },
+  bar: { alignSelf: 'stretch', borderRadius: radius.s, transformOrigin: 'bottom' },
   barLabels: { flexDirection: 'row', gap: space.s, marginTop: space.s },
   barLabel: { flex: 1, textAlign: 'center' },
   pill: { borderRadius: radius.pill, paddingHorizontal: space.m, paddingVertical: space.xs },

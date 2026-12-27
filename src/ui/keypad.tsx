@@ -1,13 +1,13 @@
-import * as Haptics from 'expo-haptics';
-import { useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import { type GestureResponderEvent, Platform, StyleSheet, View } from 'react-native';
 import { BackspaceIcon } from 'phosphor-react-native/src/icons/Backspace';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, { interpolate, interpolateColor, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-
-import { alerts } from '@/platform/notifications';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { nextPress, type Draft, type Press } from './draft';
+import { EASE_OUT, hapticSelection } from './motion';
 import { Digits, Icon, radius, space, Tap, Txt, useColors } from './theme';
 
 type KeypadProps = {
@@ -26,7 +26,7 @@ export function Keypad({ title, decimal, draft, display, onChange, onDone }: Key
   const last = useRef<Press>(undefined);
 
   const press = (key: string) => {
-    if (alerts().haptics) void Haptics.selectionAsync();
+    hapticSelection();
     const next = nextPress(last.current, draft, key, decimal);
     if (onChange(next.to) !== false) last.current = next;
   };
@@ -54,17 +54,34 @@ export function Keypad({ title, decimal, draft, display, onChange, onDone }: Key
 
 function Key({ k, onPress }: { k: string; onPress: () => void }) {
   const c = useColors();
-  const [down, setDown] = useState(false);
-  const tap = Gesture.Tap()
-    .runOnJS(true)
-    .maxDuration(60_000)
-    .maxDistance(8)
-    .onBegin(() => setDown(true))
-    .onEnd((_e, success) => success && onPress())
-    .onFinalize(() => setDown(false));
+  const reduced = useReducedMotion();
+  const pressed = useSharedValue(0);
+
+  const tap = useMemo(
+    () =>
+      Gesture.Tap()
+        .maxDuration(60_000)
+        .maxDistance(10)
+        .onBegin(() => {
+          pressed.set(withTiming(1, { duration: 60, easing: EASE_OUT }));
+        })
+        .onEnd((_e, success) => {
+          if (success) scheduleOnRN(onPress);
+        })
+        .onFinalize(() => {
+          pressed.set(withTiming(0, { duration: 150, easing: EASE_OUT }));
+        }),
+    [onPress, pressed],
+  );
+
+  const keyStyle = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(pressed.get(), [0, 1], [c.surface, c.line]),
+    transform: [{ scale: reduced ? 1 : interpolate(pressed.get(), [0, 1], [1, 0.94]) }],
+  }));
+
   return (
     <GestureDetector gesture={tap}>
-      <View
+      <Animated.View
         accessible
         focusable
         accessibilityRole="button"
@@ -72,10 +89,10 @@ function Key({ k, onPress }: { k: string; onPress: () => void }) {
         accessibilityLabel={k === 'del' ? 'Delete' : k === '.' ? 'Decimal point' : k}
         // onClick is missing from View's types; Pressable passes it the same way for screen-reader and keyboard clicks, skipping pointer-event clicks that the tap gesture already handles.
         {...{ onClick: (e: GestureResponderEvent) => !('pointerType' in e.nativeEvent) && onPress() }}
-        style={[styles.key, { backgroundColor: c.surface }, down && { transform: [{ scale: 0.97 }] }]}
+        style={[styles.key, keyStyle]}
       >
         {k === 'del' ? <Icon of={BackspaceIcon} size="l" /> : <Txt variant="value">{k}</Txt>}
-      </View>
+      </Animated.View>
     </GestureDetector>
   );
 }

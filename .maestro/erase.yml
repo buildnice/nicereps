@@ -14,5 +14,7 @@ name: Erase all local data returns to first run
     element: Erase everything
 - tapOn: Erase everything
 - tapOn: Tap again to erase all local data
+- assertVisible: Skip onboarding
+- tapOn: Skip onboarding
 - assertVisible: Getting started
 - assertNotVisible: "Workout, .*1 set"

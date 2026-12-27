@@ -1,0 +1,28 @@
+appId: com.buildnice.nicereps
+name: First-run onboarding interactive demo, setup, and completion
+---
+- setAirplaneMode: enabled
+- launchApp:
+    clearState: true
+    permissions:
+      all: allow
+- assertVisible: Built for the
+- tapOn: Next
+- assertVisible: Tap to log.
+- tapOn: Try completing demo set
+- assertVisible: "Personal record swept & rest running · tap to reset"
+- tapOn: Next
+- assertVisible: Make it
+- tapOn: lb
+- tapOn: Next
+- assertVisible: Your lifts stay
+- tapOn: Get started
+- assertVisible: Getting started
+# Onboarding does not reappear on relaunch and unit selection persists.
+- stopApp
+- launchApp
+- assertVisible: Getting started
+- tapOn: Settings
+- scrollUntilVisible:
+    element: lb
+- assertVisible: {text: lb, checked: true}

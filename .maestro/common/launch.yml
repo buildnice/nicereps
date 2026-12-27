@@ -6,4 +6,5 @@ appId: com.buildnice.nicereps
     clearState: true
     permissions:
       all: allow
+- tapOn: Skip onboarding
 - assertVisible: Getting started

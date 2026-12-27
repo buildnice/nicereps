@@ -4,11 +4,10 @@ import { AppState, Image, StyleSheet, useWindowDimensions, View } from 'react-na
 import type { Icon as Phosphor } from 'phosphor-react-native';
 import { CaretDownIcon } from 'phosphor-react-native/src/icons/CaretDown';
 import { CaretRightIcon } from 'phosphor-react-native/src/icons/CaretRight';
-import { CaretUpIcon } from 'phosphor-react-native/src/icons/CaretUp';
 import { DotsThreeIcon } from 'phosphor-react-native/src/icons/DotsThree';
 import { PlusIcon } from 'phosphor-react-native/src/icons/Plus';
 import { StarIcon } from 'phosphor-react-native/src/icons/Star';
-import Animated, { FadeIn } from 'react-native-reanimated';
+import Animated, { ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { localDate, phaseAt } from '@/domain/rules';
@@ -19,6 +18,7 @@ import type { Timer } from '@/platform/notifications';
 
 import { styles as sheet } from './keypad';
 import { Measurements } from './measurements';
+import { EASE_OUT, ENTER_EXPAND, hapticSelection, TRANSITION_DOT, TRANSITION_ROTATE } from './motion';
 import { RecordTrend, recordLabel, volumeLabel } from './stats';
 import { DayPlan, remind, today } from './plan';
 import { BottomSheet } from './sheet';
@@ -56,7 +56,17 @@ export function ActiveStrip() {
 // Home passes onPress: it is already on '/', where dismissTo has nothing to dismiss.
 export function Strip({ workout, onPress }: { workout: Unfinished; onPress?: () => void }) {
   const c = useColors();
+  const reduced = useReducedMotion();
   const now = useNow();
+  const pulse = useSharedValue(1);
+  useEffect(() => {
+    if (reduced) {
+      pulse.set(1);
+      return;
+    }
+    pulse.set(withRepeat(withSequence(withTiming(0.3, { duration: 900, easing: EASE_OUT }), withTiming(1, { duration: 900, easing: EASE_OUT })), -1, true));
+  }, [reduced, pulse]);
+  const dotStyle = useAnimatedStyle(() => ({ opacity: pulse.get() }));
   const timer: Timer | null = JSON.parse(readSetting('timer') || 'null');
   const phase = timer?.workout === workout.id ? phaseAt(timer.phases, (now - timer.startedAt) / 1000) : undefined;
   const rest = phase && phase.remaining > 0 ? { label: phase.label, left: clock(phase.remaining) } : null;
@@ -67,6 +77,7 @@ export function Strip({ workout, onPress }: { workout: Unfinished; onPress?: () 
       onPress={onPress ?? (() => router.dismissTo({ pathname: '/', params: { open: workout.id } }))}
       style={[styles.strip, { backgroundColor: c.text }]}
     >
+      <Animated.View style={[styles.liveDot, { backgroundColor: c.bg }, dotStyle]} />
       <Txt variant="label" style={{ color: c.bg, flexShrink: 1 }}>Resume workout</Txt>
       <Digits text={elapsed} variant="meta" color={c.bg} accessible={false} style={{ opacity: 0.6 }} />
       {rest && <Txt variant="caps" style={{ color: c.bg, opacity: 0.6 }}>{rest.label}</Txt>}
@@ -123,11 +134,16 @@ export function Home({ onStart, onEdit, active }: { onStart: Start; onEdit: Edit
         <Tap
           accessibilityLabel="Start workout"
           accessibilityState={{ expanded: choosing }}
-          onPress={() => setChoosing(!choosing)}
+          onPress={() => {
+            hapticSelection();
+            setChoosing(!choosing);
+          }}
           style={[styles.start, { backgroundColor: c.accent }]}
         >
           <Txt variant="heading" tone="onAccent">Start workout</Txt>
-          <Icon of={choosing ? CaretUpIcon : CaretDownIcon} tone="onAccent" />
+          <Animated.View style={[TRANSITION_ROTATE, { transform: [{ rotate: choosing ? '180deg' : '0deg' }] }]}>
+            <Icon of={CaretDownIcon} tone="onAccent" />
+          </Animated.View>
         </Tap>
       )}
       {choosing && !active && <StartChoices onStart={start} />}
@@ -165,7 +181,7 @@ function StartChoices({ onStart }: { onStart: Start }) {
   const templates = ops.listTemplates(db);
   const { planned, done } = ops.plannedDays(db, today(), 1)[0];
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={[styles.section, { backgroundColor: c.surface, paddingVertical: space.xs }]}>
+    <Animated.View entering={ENTER_EXPAND} style={[styles.section, { backgroundColor: c.surface, paddingVertical: space.xs }]}>
       {planned && !done && <Txt variant="caps" tone="muted" style={styles.caps}>Planned today</Txt>}
       {planned && !done && <Row title={planned.name} meta="From your plan" onPress={() => onStart({ templateId: planned.id })} />}
       {recent.length > 0 && <Txt variant="caps" tone="muted" style={styles.caps}>Recent</Txt>}
@@ -186,11 +202,41 @@ function StartChoices({ onStart }: { onStart: Start }) {
   );
 }
 
+function StarMark({ starred }: { starred: boolean }) {
+  const reduced = useReducedMotion();
+  const scale = useSharedValue(1);
+  const [prev, setPrev] = useState(starred);
+  if (starred !== prev) {
+    setPrev(starred);
+    if (starred && !reduced) {
+      scale.set(
+        withSequence(
+          withTiming(0.76, { duration: 60, easing: EASE_OUT }),
+          withSpring(1, { duration: 340, dampingRatio: 0.6, reduceMotion: ReduceMotion.System }),
+        ),
+      );
+    }
+  }
+  const pop = useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
+  return (
+    <Animated.View style={pop}>
+      <Icon of={StarIcon} tone={starred ? 'text' : 'faint'} filled={starred} />
+    </Animated.View>
+  );
+}
+
 export function Row({ title, meta, tone = 'muted', onPress, icon, expanded, starred, image, children }: { title: string; meta: string; tone?: 'muted' | 'warning'; onPress?: () => void; icon?: Phosphor; expanded?: boolean; starred?: boolean; image?: string; children?: ReactNode }) {
   const c = useColors();
+  const reduced = useReducedMotion();
+  const handlePress = onPress
+    ? () => {
+        if (starred !== undefined) hapticSelection();
+        onPress();
+      }
+    : undefined;
   return (
     <Tap
-      onPress={onPress}
+      onPress={handlePress}
       accessibilityRole={starred !== undefined ? 'switch' : onPress ? 'button' : 'text'}
       accessibilityLabel={`${title}, ${meta}`}
       accessibilityHint={starred === undefined ? undefined : starred ? 'Unstars this PR' : 'Stars this PR'}
@@ -203,7 +249,18 @@ export function Row({ title, meta, tone = 'muted', onPress, icon, expanded, star
         <Txt variant="meta" tone={tone}>{meta}</Txt>
         {children}
       </View>
-      {starred !== undefined ? <Icon of={StarIcon} tone={starred ? 'text' : 'faint'} filled={starred} /> : onPress && <Icon of={icon ?? (expanded ? CaretDownIcon : CaretRightIcon)} tone="faint" />}
+      {starred !== undefined ? (
+        <StarMark starred={starred} />
+      ) : (
+        onPress &&
+        (icon ? (
+          <Icon of={icon} tone="faint" />
+        ) : (
+          <Animated.View style={[!reduced && TRANSITION_ROTATE, { transform: [{ rotate: expanded ? '90deg' : '0deg' }] }]}>
+            <Icon of={CaretRightIcon} tone="faint" />
+          </Animated.View>
+        ))
+      )}
     </Tap>
   );
 }
@@ -245,27 +302,32 @@ const planned = (d: CalendarDay, now: string) => !!d.plan?.planned && !d.plan.do
 type DotProps = { date: string; sets: number; name?: string; done: boolean; now: string; selected: boolean; onSelect: (update: (date: string | null) => string | null) => void };
 const Dot = memo(function Dot({ date, sets, name, done, now, selected, onSelect }: DotProps) {
   const c = useColors();
+  const reduced = useReducedMotion();
   const plan = !!name && !done && date >= now;
   const future = !plan && date > now;
   return (
     <Tap
       accessibilityLabel={`${dayLabel(parseDate(date))}, ${date > now ? 'future' : `${sets} working set${sets === 1 ? '' : 's'}`}${name ? `, ${done ? 'done' : 'planned'} ${name}` : ''}${date === now ? ', today' : ''}`}
       accessibilityState={{ selected }}
-      onPress={() => onSelect((current) => (current === date ? null : date))}
+      onPress={() => {
+        hapticSelection();
+        onSelect((current) => (current === date ? null : date));
+      }}
       hitSlop={2}
       style={{ minHeight: 0, flex: 1 }}
     >
-      <View
+      <Animated.View
         style={[
           styles.dot,
+          !reduced && TRANSITION_DOT,
           { backgroundColor: plan || future ? 'transparent' : c.heat[heatLevel(sets)] },
           plan && { borderWidth: 1.5, borderStyle: 'dashed', borderColor: c.muted },
           future && { borderWidth: 1.5, borderColor: c.faint },
-          selected && { outlineWidth: 2, outlineColor: c.muted, outlineOffset: 1, outlineStyle: 'solid' },
+          selected && { outlineWidth: 2, outlineColor: c.muted, outlineOffset: 1, outlineStyle: 'solid', transform: [{ scale: reduced ? 1 : 1.08 }] },
         ]}
       >
         {date === now && <View style={[styles.today, { backgroundColor: c.text, borderColor: c.surface }]} />}
-      </View>
+      </Animated.View>
     </Tap>
   );
 });
@@ -313,7 +375,7 @@ function DayCard({ day, now, templates, onEdit, onChange }: { day: CalendarDay; 
   const c = useColors();
   const workouts = ops.workoutsOn(db, day.date);
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={[styles.dayCard, { backgroundColor: c.raised }]}>
+    <Animated.View entering={ENTER_EXPAND} style={[styles.dayCard, { backgroundColor: c.raised }]}>
       <View style={styles.sectionHead}>
         <Txt variant="label">{dayLabel(parseDate(day.date))}</Txt>
         <Txt variant="meta" tone="muted">{planned(day, now) ? 'Planned' : day.date > now ? 'Future' : `${day.sets} working set${day.sets === 1 ? '' : 's'}`}</Txt>
@@ -337,6 +399,16 @@ function DayCard({ day, now, templates, onEdit, onChange }: { day: CalendarDay; 
   );
 }
 
+function MuscleFill({ ratio, index, color }: { ratio: number; index: number; color: string }) {
+  const reduced = useReducedMotion();
+  const fill = useSharedValue(reduced ? ratio : 0);
+  useEffect(() => {
+    fill.set(reduced ? ratio : withDelay(Math.min(index, 8) * 35, withTiming(ratio, { duration: 420, easing: EASE_OUT })));
+  }, [ratio, index, reduced, fill]);
+  const barStyle = useAnimatedStyle(() => ({ transform: [{ scaleX: fill.get() }] }));
+  return <Animated.View style={[styles.barFill, { backgroundColor: color }, barStyle]} />;
+}
+
 function MuscleSets() {
   const c = useColors();
   const { fontScale } = useWindowDimensions();
@@ -350,7 +422,7 @@ function MuscleSets() {
   return (
     <Section title="Muscle sets · last 7 days" aside={`${short(from)} – ${short(to)}`}>
       {totals.length ? (
-        (all ? totals : totals.slice(0, 6)).map((m) => (
+        (all ? totals : totals.slice(0, 6)).map((m, index) => (
           <Fragment key={m.muscle}>
             <Tap
               onPress={() => setOpen(open === m.muscle ? null : m.muscle)}
@@ -360,7 +432,7 @@ function MuscleSets() {
             >
               <Txt variant="meta" style={{ width: 96 * fontScale }} numberOfLines={1}>{m.muscle[0].toUpperCase() + m.muscle.slice(1)}</Txt>
               <View style={[styles.track, { backgroundColor: c.heat[0] }]}>
-                <View style={{ width: `${(m.sets / max) * 100}%`, height: '100%', borderRadius: 4, backgroundColor: c.text }} />
+                <MuscleFill ratio={max > 0 ? m.sets / max : 0} index={index} color={c.text} />
               </View>
               <Txt variant="label" style={{ minWidth: 40, textAlign: 'right' }}>{m.sets}</Txt>
             </Tap>
@@ -384,7 +456,7 @@ function MuscleSets() {
 
 export function MuscleBreakdown({ muscle: { muscle, exercises } }: { muscle: { muscle: string; exercises: { exercise: string; sets: number }[] } }) {
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={styles.breakdown}>
+    <Animated.View entering={ENTER_EXPAND} style={styles.breakdown}>
       {exercises.map((e) => (
         <View key={e.exercise} style={styles.breakdownRow} accessible accessibilityLabel={`${e.exercise}, ${e.sets} ${muscle} set${e.sets === 1 ? '' : 's'}`}>
           <Txt variant="meta" tone="muted" style={{ flex: 1 }}>{e.exercise}</Txt>
@@ -496,6 +568,8 @@ const styles = StyleSheet.create({
   heatRows: { gap: 8 },
   dot: { width: '100%', aspectRatio: 1, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
   today: { width: '58%', aspectRatio: 1, borderRadius: radius.pill, borderWidth: 2 },
+  liveDot: { width: 7, height: 7, borderRadius: radius.pill },
+  barFill: { width: '100%', height: '100%', borderRadius: 4, transformOrigin: 'left' },
   dayCard: { borderRadius: radius.m, padding: space.l, marginTop: space.l },
   planned: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: space.m, borderWidth: 1.5, borderStyle: 'dashed', borderRadius: radius.s },
   legend: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: space.m },

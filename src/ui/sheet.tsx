@@ -1,8 +1,10 @@
-import { createContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { Extrapolation, interpolate, ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 
+import { EASE_OUT, EASE_SHEET, hapticLight, project, rubberband } from './motion';
 import { space } from './theme';
 
 export const OPEN_MS = 280;
@@ -31,7 +33,7 @@ export function RevealScroll({ children, scrollEnabled }: { children: ReactNode;
   useEffect(() => {
     if (!lift) return;
     const top = height - lift.sheet - space.s;
-    if (lift.bottom + space.m > top) scroll.current?.scrollTo({ y: offset.current + lift.bottom + space.m - top });
+    if (lift.bottom + space.m > top) scroll.current?.scrollTo({ y: offset.current + lift.bottom + space.m - top, animated: true });
   }, [lift, height]);
   return (
     <Reveal value={setLift}>
@@ -57,30 +59,97 @@ type BottomSheetProps = {
 };
 
 export function BottomSheet({ open, onClose, modal, onHeight, children }: BottomSheetProps) {
-  const height = useSharedValue(1000);
-  const progress = useSharedValue(1);
+  const reduced = useReducedMotion();
+  const sheetHeight = useSharedValue(520);
+  const translateY = useSharedValue(open ? 0 : 520);
+  const backdrop = useSharedValue(open ? 1 : 0);
+  const dragStart = useSharedValue(0);
+  const flickDismissing = useSharedValue(false);
   const [mounted, setMounted] = useState(open);
+
   if (open && !mounted) setMounted(true);
 
   useEffect(() => {
-    progress.set(withTiming(open ? 0 : 1, { duration: open ? OPEN_MS : CLOSE_MS }));
-    if (open) return;
-    const timer = setTimeout(() => setMounted(false), CLOSE_MS);
+    if (open) {
+      flickDismissing.set(false);
+      if (reduced) {
+        translateY.set(0);
+        backdrop.set(withTiming(1, { duration: 140, easing: EASE_OUT }));
+      } else {
+        translateY.set(withTiming(0, { duration: OPEN_MS, easing: EASE_SHEET }));
+        backdrop.set(withTiming(1, { duration: OPEN_MS, easing: EASE_OUT }));
+      }
+      return;
+    }
+    const h = Math.max(1, sheetHeight.get());
+    if (!flickDismissing.get()) {
+      if (reduced) {
+        backdrop.set(withTiming(0, { duration: 120, easing: EASE_OUT }));
+      } else {
+        translateY.set(withTiming(h, { duration: CLOSE_MS, easing: EASE_OUT }));
+        backdrop.set(withTiming(0, { duration: CLOSE_MS, easing: EASE_OUT }));
+      }
+    }
+    const timer = setTimeout(() => {
+      flickDismissing.set(false);
+      setMounted(false);
+    }, CLOSE_MS + 40);
     return () => clearTimeout(timer);
-  }, [open, progress]);
+  }, [open, reduced, sheetHeight, translateY, backdrop, flickDismissing]);
 
-  const drag = Gesture.Pan()
-    .runOnJS(true)
-    .activeOffsetY(8)
-    .failOffsetX([-8, 8])
-    .onUpdate((e) => progress.set(Math.max(0, e.translationY) / height.get()))
-    .onEnd((e, success) => {
-      if (success && (e.translationY > height.get() / 3 || e.velocityY > 500)) onClose();
-      else progress.set(withTiming(0, { duration: CLOSE_MS }));
-    });
+  const drag = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetY([-10, 10])
+        .failOffsetX([-12, 12])
+        .onStart(() => {
+          dragStart.set(translateY.get());
+        })
+        .onUpdate((e) => {
+          const h = Math.max(1, sheetHeight.get());
+          const next = dragStart.get() + e.translationY;
+          const clamped = next >= 0 ? next : rubberband(next, h, 0.28);
+          translateY.set(clamped);
+          backdrop.set(interpolate(clamped, [0, h], [1, 0], Extrapolation.CLAMP));
+        })
+        .onEnd((e) => {
+          const h = Math.max(1, sheetHeight.get());
+          const y = translateY.get();
+          const projected = y + project(e.velocityY);
+          if (projected > h * 0.35 || e.velocityY > 650) {
+            flickDismissing.set(true);
+            translateY.set(
+              withSpring(h, {
+                duration: 260,
+                dampingRatio: 1,
+                velocity: e.velocityY,
+                overshootClamping: true,
+                reduceMotion: ReduceMotion.System,
+              }),
+            );
+            backdrop.set(withTiming(0, { duration: CLOSE_MS, easing: EASE_OUT }));
+            scheduleOnRN(onClose);
+          } else {
+            translateY.set(
+              withSpring(0, {
+                duration: 300,
+                dampingRatio: 0.86,
+                velocity: e.velocityY,
+                reduceMotion: ReduceMotion.System,
+              }),
+            );
+            backdrop.set(withTiming(1, { duration: 180, easing: EASE_OUT }));
+            if (y > 24) scheduleOnRN(hapticLight);
+          }
+        }),
+    [backdrop, dragStart, flickDismissing, onClose, sheetHeight, translateY],
+  );
 
-  const sheetStyle = useAnimatedStyle(() => ({ transform: [{ translateY: progress.get() * height.get() }] }));
-  const backdropStyle = useAnimatedStyle(() => ({ opacity: 1 - progress.get() }));
+  const sheetStyle = useAnimatedStyle(() => ({
+    opacity: reduced ? backdrop.get() : 1,
+    transform: [{ translateY: reduced ? 0 : translateY.get() }],
+  }));
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: backdrop.get() }));
 
   const body = (
     <>
@@ -93,8 +162,9 @@ export function BottomSheet({ open, onClose, modal, onHeight, children }: Bottom
         <Animated.View
           pointerEvents={open ? 'auto' : 'none'}
           onLayout={(event) => {
-            height.set(event.nativeEvent.layout.height);
-            onHeight?.(event.nativeEvent.layout.height);
+            const h = event.nativeEvent.layout.height;
+            sheetHeight.set(h);
+            onHeight?.(h);
           }}
           style={[styles.sheet, sheetStyle]}
         >
@@ -114,6 +184,6 @@ export function BottomSheet({ open, onClose, modal, onHeight, children }: Bottom
 }
 
 const styles = StyleSheet.create({
-  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.3)' },
+  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.38)' },
   sheet: { position: 'absolute', left: 0, right: 0, bottom: 0 },
 });

@@ -7,7 +7,7 @@ import { ArrowUpIcon } from 'phosphor-react-native/src/icons/ArrowUp';
 import { DotsThreeVerticalIcon } from 'phosphor-react-native/src/icons/DotsThreeVertical';
 import { PlusIcon } from 'phosphor-react-native/src/icons/Plus';
 import { XIcon } from 'phosphor-react-native/src/icons/X';
-import Animated, { FadeIn } from 'react-native-reanimated';
+import Animated from 'react-native-reanimated';
 
 import { digitClock, supersetBlocks, timeDigits } from '@/domain/rules';
 import * as ops from '@/domain/workouts';
@@ -16,6 +16,7 @@ import { db } from '@/platform/db';
 import { Row, Section } from './home';
 import type { Draft } from './draft';
 import { Keypad } from './keypad';
+import { ENTER_EXPAND } from './motion';
 import { BottomSheet, Reveal, SheetHost } from './sheet';
 import { describeSet, Icon, inUnit, radius, space, Tap, touch, Txt, type, useColors, usePrototype } from './theme';
 import { decimals, entered, ExerciseNote, ExercisePicker, NewExercise, fieldText, modeFields, modeNames, nextType, setLabel, timeFields, typed, type Field } from './workout';
@@ -74,7 +75,7 @@ function TemplateSummary({ id, onStart, onEdit, onDelete }: { id: string; onStar
   const plan = ops.getTemplate(db, id);
   const [deleting, setDeleting] = useState(false);
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={{ paddingBottom: space.m }}>
+    <Animated.View entering={ENTER_EXPAND} style={{ paddingBottom: space.m }}>
       {plan.exercises.map((e, i) => (
         <Txt key={i} variant="meta" tone="muted">
           {e.name} · {e.sets.map((s) => describeSet({ ...s, completed: false }, e.mode, units)).join(', ') || 'no sets'}
@@ -162,7 +163,7 @@ function TemplateEditor({ id, onChange, onDone }: { id: string; onChange: () => 
     });
 
   const body = (
-    <Animated.View entering={FadeIn.duration(160)} style={{ paddingBottom: space.m }}>
+    <Animated.View entering={ENTER_EXPAND} style={{ paddingBottom: space.m }}>
       <TextInput
         value={name}
         onChangeText={(text) => {
@@ -337,7 +338,7 @@ function TemplateEditor({ id, onChange, onDone }: { id: string; onChange: () => 
               </Tap>
             </View>
             {copying === e.exerciseId && (
-              <Animated.View entering={FadeIn.duration(160)}>
+              <Animated.View entering={ENTER_EXPAND}>
                 <NewExercise
                   key={e.exerciseId}
                   from={e.exerciseId}

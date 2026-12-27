@@ -1,11 +1,13 @@
-import { createContext, useContext, useState, type ReactNode, type Ref } from 'react';
-import { Pressable, StyleSheet, Text, View, type PressableProps, type StyleProp, type TextProps, type TextStyle, type ViewProps, type ViewStyle } from 'react-native';
+import { createContext, useContext, useEffect, useState, type ReactNode, type Ref } from 'react';
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type PressableProps, type StyleProp, type TextProps, type TextStyle, type ViewProps, type ViewStyle } from 'react-native';
 import type { Icon as Phosphor } from 'phosphor-react-native';
-import Animated, { Easing, FadeInUp, FadeOutUp, LayoutAnimationConfig, useReducedMotion } from 'react-native-reanimated';
+import Animated, { FadeInUp, FadeOutUp, LayoutAnimationConfig, ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import type { DistanceUnit, Mode, SetFields, WeightUnit } from '@/data/queries';
 import { convert } from '@/domain/rules';
 import { readSetting, writeSetting } from '@/platform/db';
+
+import { EASE_IN_OUT, EASE_OUT, hapticSelection, TRANSITION_PRESS } from './motion';
 
 const palettes = {
   dark: {
@@ -136,8 +138,8 @@ export function Icon({ of: Of, size = 'm', tone = 'text', filled, style }: { of:
 }
 
 const roll = (y: number) => ({
-  entering: FadeInUp.duration(180).easing(Easing.bezier(0.23, 1, 0.32, 1)).withInitialValues({ transform: [{ translateY: y }] }),
-  exiting: FadeOutUp.duration(180).easing(Easing.bezier(0.23, 1, 0.32, 1)).withTargetValues({ transform: [{ translateY: -y }] }),
+  entering: FadeInUp.duration(180).easing(EASE_OUT).reduceMotion(ReduceMotion.System).withInitialValues({ transform: [{ translateY: y }] }),
+  exiting: FadeOutUp.duration(180).easing(EASE_OUT).reduceMotion(ReduceMotion.System).withTargetValues({ transform: [{ translateY: -y }] }),
 });
 
 type DigitsProps = Pick<ViewProps, 'style' | 'accessible' | 'accessibilityLiveRegion'> & { text: string; variant: keyof typeof type; color: string; down?: boolean };
@@ -163,35 +165,163 @@ export function Digits({ text, variant, color, down, style, ...props }: DigitsPr
   );
 }
 
-export function Tap({ style, ...props }: PressableProps & { style?: StyleProp<ViewStyle>; ref?: Ref<View> }) {
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+export function Tap({ style, onPressIn, onPressOut, pressRetentionOffset = 16, ...props }: PressableProps & { style?: StyleProp<ViewStyle>; ref?: Ref<View> }) {
+  const [pressed, setPressed] = useState(false);
+  const reduced = useReducedMotion();
+  const interactive = !!props.onPress && !props.disabled;
   return (
-    <Pressable
+    <AnimatedPressable
       accessibilityRole="button"
+      pressRetentionOffset={pressRetentionOffset}
       {...props}
-      style={({ pressed }) => [{ minHeight: touch.min, justifyContent: 'center' }, style, pressed && props.onPress && { transform: [{ scale: 0.97 }] }]}
+      onPressIn={(e) => {
+        if (interactive) setPressed(true);
+        onPressIn?.(e);
+      }}
+      onPressOut={(e) => {
+        if (pressed) setPressed(false);
+        onPressOut?.(e);
+      }}
+      style={[
+        tapStyles.base,
+        interactive && !reduced && TRANSITION_PRESS,
+        style,
+        pressed && interactive && !reduced && tapStyles.pressed,
+      ]}
     />
   );
 }
 
-export function Choice<T extends string | boolean>({ title, value, options, onChange }: { title: string; value: T; options: [T, string, string?][]; onChange: (v: T) => void }) {
+type SegmentedOption<T> = [T, string, string?];
+
+export function Segmented<T extends string | boolean>({
+  label,
+  value,
+  options,
+  onChange,
+  style,
+}: {
+  label: string;
+  value: T;
+  options: SegmentedOption<T>[];
+  onChange: (v: T) => void;
+  style?: StyleProp<ViewStyle>;
+}) {
   const c = useColors();
+  const reduced = useReducedMotion();
+  const [layouts, setLayouts] = useState<Record<number, { x: number; width: number }>>({});
+  const activeIndex = options.findIndex(([option]) => option === value);
+  const pillX = useSharedValue(0);
+  const pillW = useSharedValue(0);
+  const pillOpacity = useSharedValue(0);
+  const pillScale = useSharedValue(0.96);
+  const visible = useSharedValue(false);
+
+  useEffect(() => {
+    if (activeIndex < 0) {
+      visible.set(false);
+      pillOpacity.set(withTiming(0, { duration: 140, easing: EASE_OUT }));
+      pillScale.set(withTiming(0.96, { duration: 140, easing: EASE_OUT }));
+      return;
+    }
+    const target = layouts[activeIndex];
+    if (!target) return;
+    if (!visible.get() || reduced) {
+      visible.set(true);
+      pillX.set(target.x);
+      pillW.set(target.width);
+      pillOpacity.set(reduced ? 1 : withTiming(1, { duration: 160, easing: EASE_OUT }));
+      pillScale.set(reduced ? 1 : withTiming(1, { duration: 180, easing: EASE_OUT }));
+    } else {
+      pillX.set(withTiming(target.x, { duration: 220, easing: EASE_IN_OUT, reduceMotion: ReduceMotion.System }));
+      pillW.set(withTiming(target.width, { duration: 220, easing: EASE_IN_OUT, reduceMotion: ReduceMotion.System }));
+      pillOpacity.set(withTiming(1, { duration: 140, easing: EASE_OUT }));
+      pillScale.set(1);
+    }
+  }, [activeIndex, layouts, pillOpacity, pillScale, pillW, pillX, reduced, visible]);
+
+  const pillStyle = useAnimatedStyle(() => ({
+    opacity: pillOpacity.get(),
+    width: pillW.get(),
+    transform: [{ translateX: pillX.get() }, { scale: pillScale.get() }],
+  }));
+
+  const measure = (index: number) => (event: LayoutChangeEvent) => {
+    const { x, width } = event.nativeEvent.layout;
+    setLayouts((prev) => (prev[index]?.x === x && prev[index]?.width === width ? prev : { ...prev, [index]: { x, width } }));
+  };
+
   return (
-    <View style={{ marginTop: space.xl }}>
-      <Txt variant="caps" tone="muted">{title}</Txt>
-      <View accessibilityRole="radiogroup" accessibilityLabel={title} style={{ flexDirection: 'row', gap: space.s, marginTop: space.s }}>
-        {options.map(([option, label, spoken]) => (
+    <View
+      accessibilityRole="radiogroup"
+      accessibilityLabel={label}
+      style={[segmentedStyles.track, { backgroundColor: c.raised }, style]}
+    >
+      <Animated.View pointerEvents="none" style={[segmentedStyles.pill, { backgroundColor: c.accent }, pillStyle]} />
+      {options.map(([option, text, spoken], index) => {
+        const selected = option === value;
+        return (
           <Tap
-            key={label}
+            key={text}
             accessibilityRole="radio"
             accessibilityLabel={spoken}
-            accessibilityState={{ checked: option === value }}
-            onPress={() => onChange(option)}
-            style={{ flex: 1, alignItems: 'center', borderRadius: radius.s, backgroundColor: option === value ? c.accent : c.raised }}
+            accessibilityState={{ checked: selected }}
+            onLayout={measure(index)}
+            onPress={() => {
+              hapticSelection();
+              onChange(option);
+            }}
+            style={segmentedStyles.option}
           >
-            <Txt variant="label" tone={option === value ? 'onAccent' : 'muted'}>{label}</Txt>
+            <Txt
+              variant="label"
+              tone={selected ? 'onAccent' : 'muted'}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+            >
+              {text}
+            </Txt>
           </Tap>
-        ))}
-      </View>
+        );
+      })}
     </View>
   );
 }
+
+export function Choice<T extends string | boolean>({ title, value, options, onChange }: { title: string; value: T; options: SegmentedOption<T>[]; onChange: (v: T) => void }) {
+  return (
+    <View style={{ marginTop: space.xl }}>
+      <Txt variant="caps" tone="muted">{title}</Txt>
+      <Segmented label={title} value={value} options={options} onChange={onChange} style={{ marginTop: space.s }} />
+    </View>
+  );
+}
+
+const tapStyles = StyleSheet.create({
+  base: { minHeight: touch.min, justifyContent: 'center' },
+  pressed: { transform: [{ scale: 0.97 }] },
+});
+
+const segmentedStyles = StyleSheet.create({
+  track: {
+    flexDirection: 'row',
+    borderRadius: radius.s,
+    padding: 3,
+    gap: 2,
+  },
+  pill: {
+    position: 'absolute',
+    top: 3,
+    bottom: 3,
+    left: 0,
+    borderRadius: radius.s - 2,
+  },
+  option: {
+    flex: 1,
+    alignItems: 'center',
+    borderRadius: radius.s - 2,
+    paddingHorizontal: space.xs,
+  },
+});

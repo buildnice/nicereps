@@ -1,15 +1,19 @@
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import * as ops from '@/domain/workouts';
-import { db } from '@/platform/db';
+import { db, readSetting, writeSetting } from '@/platform/db';
 import { Home, Strip } from '@/ui/home';
+import { ENTER_EXPAND } from '@/ui/motion';
+import { Onboarding } from '@/ui/onboarding';
 import { RevealScroll, SheetSlot } from '@/ui/sheet';
 import { Workout } from '@/ui/workout';
 
 export default function Index() {
+  const [onboarding, setOnboarding] = useState(() => readSetting('onboarded') !== '1' && ops.firstRun(db));
   const [workout, setWorkout] = useState<string | null>(() => ops.unfinishedWorkouts(db)[0]?.id ?? null);
   const [minimised, setMinimised] = useState(false);
   const exit = () => {
@@ -31,6 +35,17 @@ export default function Index() {
   }, [open]);
   const active = workout && minimised ? ops.getWorkout(db, workout) : null;
   const focused = useIsFocused();
+  if (onboarding && !workout) {
+    return (
+      <Onboarding
+        onComplete={(openImport) => {
+          writeSetting('onboarded', '1');
+          setOnboarding(false);
+          if (openImport) router.push('/import');
+        }}
+      />
+    );
+  }
   return (
     <SafeAreaView style={{ flex: 1 }} edges={['top']} importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
       {workout && (
@@ -39,6 +54,7 @@ export default function Index() {
         </View>
       )}
       {(!workout || minimised) && (
+        <Animated.View entering={ENTER_EXPAND} style={{ flex: 1 }}>
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         {active && <Strip workout={active} onPress={() => setMinimised(false)} />}
         <SheetSlot>
@@ -54,6 +70,7 @@ export default function Index() {
         </RevealScroll>
         </SheetSlot>
         </KeyboardAvoidingView>
+        </Animated.View>
       )}
     </SafeAreaView>
   );
