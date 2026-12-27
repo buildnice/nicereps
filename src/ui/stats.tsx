@@ -12,8 +12,8 @@ import { db } from '@/platform/db';
 import { dayLabel, parseDate, Row, Section } from './home';
 import { Page, Trend } from './measurements';
 import { today } from './plan';
-import { clock, describeSet, Icon, inUnit, radius, space, Tap, Txt, useColors, usePrototype, type Units } from './theme';
-import { Chip, ExerciseNote, setLabel } from './workout';
+import { clock, describeSet, Icon, inUnit, radius, Segmented, space, Tap, Txt, useColors, usePrototype, type Units } from './theme';
+import { ExerciseNote, setLabel } from './workout';
 
 type Range = keyof typeof ops.volumeRanges;
 const rangeNames: Record<Range, string> = { week: 'Past week', month: 'Past month', all: 'All time' };
@@ -51,11 +51,12 @@ function Volume() {
   const [range, setRange] = useState<Range>('week');
   return (
     <Section title="Volume">
-      <View accessibilityRole="radiogroup" accessibilityLabel="Volume range" style={styles.chips}>
-        {(Object.keys(rangeNames) as Range[]).map((r) => (
-          <Chip key={r} label={rangeNames[r]} selected={range === r} onPress={() => setRange(r)} />
-        ))}
-      </View>
+      <Segmented
+        label="Volume range"
+        value={range}
+        options={(Object.keys(rangeNames) as Range[]).map((r) => [r, rangeNames[r]])}
+        onChange={setRange}
+      />
       <Txt variant="display" style={{ marginTop: space.m }}>{volumeLabel(ops.totalVolume(db, today(), range), units.weight)}</Txt>
       <Txt variant="small" tone="muted" style={{ marginTop: space.s }}>
         Weight × reps of completed normal and drop sets in finished workouts, adding your body weight on bodyweight lifts. Warm-ups excluded.
@@ -209,10 +210,16 @@ export function LiftDetail() {
   const max = (weight: number) => p.estimate && w(p.estimate.set, weight).toFixed(1);
   return (
     <Page title={lift.name}>
-      <View accessibilityRole="radiogroup" accessibilityLabel="Lift view" style={[styles.chips, { marginTop: space.m }]}>
-        <Chip label="History" selected={tab === 'history'} onPress={() => setTab('history')} />
-        <Chip label="Records" selected={tab === 'records'} onPress={() => setTab('records')} />
-      </View>
+      <Segmented
+        label="Lift view"
+        value={tab}
+        options={[
+          ['history', 'History'],
+          ['records', 'Records'],
+        ]}
+        onChange={setTab}
+        style={{ marginTop: space.m }}
+      />
       {tab === 'history' ? (
         <>
           {!p.sessions.length && <Txt variant="meta" tone="muted" style={{ marginTop: space.l }}>No finished sessions yet.</Txt>}
@@ -230,10 +237,16 @@ export function LiftDetail() {
           {(lift.mode === 'reps' || lift.mode === 'duration') && (
             <Section title={lift.mode === 'reps' ? 'Best sets' : 'Longest holds'}>
               {lift.mode === 'reps' && (
-                <View accessibilityRole="radiogroup" accessibilityLabel="Best sets by" style={[styles.chips, { marginTop: 0, marginBottom: space.s }]}>
-                  <Chip label="Weight" selected={by === 'weight'} onPress={() => setBy('weight')} />
-                  <Chip label="Reps" selected={by === 'reps'} onPress={() => setBy('reps')} />
-                </View>
+                <Segmented
+                  label="Best sets by"
+                  value={by}
+                  options={[
+                    ['weight', 'Weight'],
+                    ['reps', 'Reps'],
+                  ]}
+                  onChange={setBy}
+                  style={{ marginBottom: space.s }}
+                />
               )}
               {!rows.length && <Txt variant="meta" tone="muted">Finish a workout with a completed working set and its records show here.</Txt>}
               {rows.map((r) => (

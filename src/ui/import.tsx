@@ -1,12 +1,14 @@
 import { router, useNavigation } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import * as data from '@/domain/portability';
 import { applyImport, discardImport, pickImport, previewImport } from '@/platform/data';
 
 import { dayLabel, parseDate, Row, Section } from './home';
 import { Page } from './measurements';
+import { EASE_OUT } from './motion';
 import { remind } from './plan';
 import { Choice, radius, space, Tap, Txt, useColors, usePrototype } from './theme';
 import { ExercisePicker } from './workout';
@@ -92,14 +94,7 @@ export function Import() {
       setError(`Could not check the file: ${(e as Error).message}`);
     }
   };
-  const progress = busy && (
-    <View accessible accessibilityRole="progressbar" accessibilityLabel={busy.label} accessibilityValue={{ min: 0, max: 100, now: Math.round(busy.done * 100) }} style={{ marginTop: space.l }}>
-      <Txt variant="meta" tone="muted">{busy.label}… {Math.round(busy.done * 100)}%</Txt>
-      <View style={{ height: space.s, borderRadius: radius.s, backgroundColor: c.raised, marginTop: space.s, overflow: 'hidden' }}>
-        <View style={{ width: `${busy.done * 100}%`, height: '100%', backgroundColor: c.accent }} />
-      </View>
-    </View>
-  );
+  const progress = busy && <ImportProgress label={busy.label} done={busy.done} />;
   return (
     <Page title="Import data">
       <Txt variant="meta" tone="muted" style={{ marginTop: space.l }}>
@@ -230,5 +225,23 @@ export function Import() {
       )}
       {busy?.at === 'import' && progress}
     </Page>
+  );
+}
+
+function ImportProgress({ label, done }: { label: string; done: number }) {
+  const c = useColors();
+  const reduced = useReducedMotion();
+  const fill = useSharedValue(done);
+  useEffect(() => {
+    fill.set(reduced ? done : withTiming(done, { duration: 140, easing: EASE_OUT }));
+  }, [done, reduced, fill]);
+  const barStyle = useAnimatedStyle(() => ({ transform: [{ scaleX: fill.get() }] }));
+  return (
+    <View accessible accessibilityRole="progressbar" accessibilityLabel={label} accessibilityValue={{ min: 0, max: 100, now: Math.round(done * 100) }} style={{ marginTop: space.l }}>
+      <Txt variant="meta" tone="muted">{label}… {Math.round(done * 100)}%</Txt>
+      <View style={{ height: space.s, borderRadius: radius.s, backgroundColor: c.raised, marginTop: space.s, overflow: 'hidden' }}>
+        <Animated.View style={[{ width: '100%', height: '100%', backgroundColor: c.accent, transformOrigin: 'left' }, barStyle]} />
+      </View>
+    </View>
   );
 }

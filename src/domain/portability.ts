@@ -9,7 +9,7 @@ import { isDate, localDate, optionalFields } from './rules.ts';
 import { badSetting } from './workouts.ts';
 import { fromFitNotes, fromHevy, fromHevyMeasurements, fromStrengthLog, fromStrong, fromStrongMeasurements, isFitNotes, isHevy, isHevyMeasurements, isStrengthLog, isStrong, isStrongMeasurements, resolveExercises, drain, each, type Found, type Match } from './apps.ts';
 
-const deviceSettings = new Set(['backupFolder', 'backupAt', 'backupError', 'backupDismissedAt', 'exportedAt', 'health', 'healthAt', 'healthError', 'healthRead', 'healthReadAt', 'healthReadError']);
+const deviceSettings = new Set(['backupFolder', 'backupAt', 'backupError', 'backupDismissedAt', 'exportedAt', 'health', 'healthAt', 'healthError', 'healthRead', 'healthReadAt', 'healthReadError', 'onboarded']);
 
 export const format = { name: 'nicereps', version: 1 };
 

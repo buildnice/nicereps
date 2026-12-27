@@ -14,7 +14,8 @@
       },
       "infoPlist": {
         "UIFileSharingEnabled": true,
-        "LSSupportsOpeningDocumentsInPlace": true
+        "LSSupportsOpeningDocumentsInPlace": true,
+        "CADisableMinimumFrameDurationOnPhone": true
       }
     },
     "web": {

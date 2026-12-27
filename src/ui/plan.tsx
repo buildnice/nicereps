@@ -1,5 +1,5 @@
 import { StyleSheet, View } from 'react-native';
-import Animated, { FadeIn } from 'react-native-reanimated';
+import Animated from 'react-native-reanimated';
 
 import { isDate, isTime, localDate, onOrAfter, repeatDates, weekdays, type Repeat } from '@/domain/rules';
 import * as ops from '@/domain/workouts';
@@ -7,6 +7,7 @@ import { db, readSetting } from '@/platform/db';
 import { scheduleReminders } from '@/platform/notifications';
 
 import { dayLabel } from './home';
+import { ENTER_EXPAND } from './motion';
 import { radius, space, Tap, Txt, useColors } from './theme';
 
 type Day = ReturnType<typeof ops.plannedDays>[number];
@@ -57,7 +58,7 @@ export function DayPlan({ day, templates, onChange }: { day: Day; templates: Ret
   const choose = (current: string | null | undefined, pick: (id: string | null) => void): Choice[] =>
     [{ id: null, name: 'Rest' }, ...templates].map((t) => ({ key: t.id ?? 'rest', label: t.name, selected: current === t.id, pick: set(() => pick(t.id)) }));
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={{ paddingBottom: space.m }}>
+    <Animated.View entering={ENTER_EXPAND} style={{ paddingBottom: space.m }}>
       <Choices
         title={every(day.weekday)}
         choices={choose(day.repeat?.id ?? null, (id) => ops.scheduleWeekday(db, day.weekday, id))}

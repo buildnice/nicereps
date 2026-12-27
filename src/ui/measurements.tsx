@@ -8,7 +8,7 @@ import { StarIcon } from 'phosphor-react-native/src/icons/Star';
 import { XIcon } from 'phosphor-react-native/src/icons/X';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Canvas, Circle, DashPathEffect, Path, Skia } from '@shopify/react-native-skia';
-import Animated, { FadeIn, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { ReduceMotion, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import * as measures from '@/domain/measurements';
 import { addDays, convert, type Unit } from '@/domain/rules';
@@ -18,6 +18,7 @@ import { addPhoto, deletePhoto, photoUri } from '@/platform/photos';
 import { ActiveStrip, dayLabel, parseDate, Row, Section } from './home';
 import { parse, type Draft } from './draft';
 import { Keypad } from './keypad';
+import { EASE_OUT, ENTER_EXPAND, hapticSelection } from './motion';
 import { today } from './plan';
 import { BottomSheet, Reveal, RevealScroll } from './sheet';
 import { Icon, noteInput, radius, space, Tap, touch, Txt, type, useColors, usePrototype } from './theme';
@@ -140,7 +141,16 @@ export function AllMeasurements() {
           return (
             <View key={s.id}>
               <View style={{ flexDirection: 'row' }}>
-                <Tap accessibilityRole="switch" accessibilityLabel={`Star ${s.name}`} accessibilityState={{ checked: s.starred }} onPress={() => run(() => measures.starSeries(db, s.id, !s.starred))} style={[styles.star, { borderColor: c.line }]}>
+                <Tap
+                  accessibilityRole="switch"
+                  accessibilityLabel={`Star ${s.name}`}
+                  accessibilityState={{ checked: s.starred }}
+                  onPress={() => {
+                    hapticSelection();
+                    run(() => measures.starSeries(db, s.id, !s.starred));
+                  }}
+                  style={[styles.star, { borderColor: c.line }]}
+                >
                   <Icon of={StarIcon} tone={s.starred ? 'text' : 'faint'} filled={s.starred} />
                 </Tap>
                 <View style={{ flex: 1 }}>
@@ -341,9 +351,12 @@ export function Trend({ series, unit, compact }: { series: { name: string; entri
   const last = points[points.length - 1];
   const key = entries.map((e) => `${e.date}${e.value}`).join();
   useEffect(() => {
-    if (reduce) return;
+    if (reduce) {
+      drawn.set(1);
+      return;
+    }
     drawn.set(0);
-    drawn.set(withTiming(1, { duration: 400 }));
+    drawn.set(withTiming(1, { duration: 480, easing: EASE_OUT, reduceMotion: ReduceMotion.System }));
   }, [key, reduce, drawn]);
   const ends = [entries[0], entries[entries.length - 1]].map((e) => dayLabel(parseDate(e.date)));
 
@@ -387,7 +400,7 @@ function MeasurementGuide({ series, children }: { series: Series; children?: Rea
   const unit = usePrototype().units[series.kind];
 
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={{ paddingBottom: space.m }}>
+    <Animated.View entering={ENTER_EXPAND} style={{ paddingBottom: space.m }}>
       {series.entries.length > 1 && <Trend series={series} unit={unit} />}
       {series.method.length > 0 && (
         <View style={[styles.guide, { backgroundColor: c.raised }]}>
@@ -523,7 +536,7 @@ function EntryEditor({ name, entry, onChange }: { name: string; entry: Entry; on
   const [date, setDate] = useState(entry.date);
   const [deleting, setDeleting] = useState(false);
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={{ paddingBottom: space.m }}>
+    <Animated.View entering={ENTER_EXPAND} style={{ paddingBottom: space.m }}>
       <DateStep date={date} onChange={setDate} />
       <ValueEntry name={`${name}, ${dayLabel(parseDate(date))}`} unit={entry.unit} hint={entry.value} onSave={(v) => onChange(() => measures.editMeasurement(db, entry.id, v, date))} />
       <Tap
@@ -582,7 +595,7 @@ function ProgressDay({ day, onChange }: { day: Month['days'][number]; onChange: 
       />
       {open &&
         day.photos.map((p) => (
-          <Animated.View key={p.id} entering={FadeIn.duration(160)} style={{ paddingBottom: space.m }}>
+          <Animated.View key={p.id} entering={ENTER_EXPAND} style={{ paddingBottom: space.m }}>
             <Tap accessibilityLabel={`Progress photo, ${label}, open full screen`} onPress={() => setPreview(p.file)}>
               <Image source={{ uri: photoUri(p.file) }} resizeMode="contain" style={[styles.photo, { backgroundColor: c.raised }]} />
             </Tap>

@@ -1,10 +1,11 @@
 import Constants from 'expo-constants';
-import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Linking, PanResponder, Platform, useWindowDimensions, View } from 'react-native';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Linking, Platform, useWindowDimensions, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { ListIcon } from 'phosphor-react-native/src/icons/List';
-import Animated from 'react-native-reanimated';
+import Animated, { ReduceMotion, type SharedValue, useAnimatedReaction, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { kitOptions } from '@/domain/plates';
 import type { HomeSection } from '@/domain/rules';
@@ -17,6 +18,7 @@ import { Page } from '@/ui/measurements';
 import { digitTime, from12, localAt, onOrAfter, repeatDates, to12, weekdays } from '@/domain/rules';
 import type { Draft } from '@/ui/draft';
 import { Keypad } from '@/ui/keypad';
+import { EASE_OUT, hapticLight, hapticSelection, rubberband } from '@/ui/motion';
 import { label, measureRepeat, remind, reminderTime, today } from '@/ui/plan';
 import { BottomSheet } from '@/ui/sheet';
 import { Chip } from '@/ui/workout';
@@ -260,6 +262,9 @@ export default function Settings() {
           <Txt variant="label">Report a bug</Txt>
         </Tap>
         <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>Opens an email to {SUPPORT} with your app version and device. You can read and edit it before sending.</Txt>
+        <Tap onPress={() => router.push('/onboarding')} style={button}>
+          <Txt variant="label">Welcome tour</Txt>
+        </Tap>
         <Tap accessibilityRole="link" onPress={() => open('https://github.com/buildnice/nicereps')} style={button}>
           <Txt variant="label">Source code</Txt>
         </Tap>
@@ -477,75 +482,71 @@ function bugReport() {
 const ROW = 52;
 const sectionNames: Record<HomeSection, string> = { heatmap: '12 weeks', muscles: 'Muscle sets', stats: 'Stats', recent: 'Recent', templates: 'Templates', measurements: 'Measurements' };
 
+const moveItem = <T,>(items: T[], from: number, to: number) => {
+  const next = [...items];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+};
+
 function HomeSections({ onDragging }: { onDragging: (on: boolean) => void }) {
   const [layout, setLayout] = useState(() => homeLayout(db));
   const row = ROW + 15 * Math.max(0, useWindowDimensions().fontScale - 1);
   useFocusEffect(useCallback(() => setLayout(homeLayout(db)), []));
-  const [drag, setDrag] = useState<{ from: number; to: number; y: number; dy: number } | null>(null);
-  const live = useRef(drag);
-  const track = (next: typeof drag) => {
-    live.current = next;
-    setDrag(next);
-  };
-  const save = (next: typeof layout) => {
+  const activeIndex = useSharedValue(-1);
+  const targetSlot = useSharedValue(-1);
+  const dragY = useSharedValue(0);
+
+  const save = useCallback((next: typeof layout) => {
     writeSetting('homeOrder', next.map((s) => s.id).join(','));
     writeSetting('homeHidden', next.filter((s) => !s.shown).map((s) => s.id).join(','));
     setLayout(next);
-  };
-  const moved = (from: number, to: number) => {
-    const next = [...layout];
-    next.splice(to, 0, ...next.splice(from, 1));
-    return next;
-  };
-  const slot = (from: number, dy: number) => Math.max(0, Math.min(layout.length - 1, from + Math.round(dy / row)));
-  const onGrab = (from: number, y: number) => {
-    track({ from, to: from, y, dy: 0 });
-    onDragging(true);
-  };
-  const onDrag = (y: number) => {
-    const d = live.current;
-    if (!d) return;
-    const to = slot(d.from, y - d.y);
-    if (to !== d.to && alerts().haptics) void Haptics.selectionAsync();
-    track({ ...d, to, dy: y - d.y });
-  };
-  const onDrop = () => {
-    const d = live.current;
-    if (d && d.to !== d.from) save(moved(d.from, d.to));
-    track(null);
-    onDragging(false);
-  };
+  }, []);
+
+  const layoutRef = useRef(layout);
+  useEffect(() => {
+    layoutRef.current = layout;
+  }, [layout]);
+
+  const commitDrop = useCallback(
+    (from: number, to: number) => {
+      onDragging(false);
+      if (from >= 0 && to >= 0 && from !== to) {
+        save(moveItem(layoutRef.current, from, to));
+      }
+    },
+    [onDragging, save],
+  );
+
+  useAnimatedReaction(
+    () => targetSlot.get(),
+    (slot, prev) => {
+      if (slot >= 0 && prev !== null && prev >= 0 && slot !== prev) {
+        scheduleOnRN(hapticSelection);
+      }
+    },
+  );
+
   return (
     <View style={{ marginTop: space.xl }}>
       <Txt variant="caps" tone="muted">Home sections</Txt>
       <View style={{ marginTop: space.s }}>
-        {layout.map((s, index) => {
-          const lifted = drag?.from === index;
-          const shift = !drag || lifted ? 0 : drag.from < index && index <= drag.to ? -row : drag.to <= index && index < drag.from ? row : 0;
-          return (
-            <Animated.View
-              key={s.id}
-              style={[
-                { height: row, flexDirection: 'row', alignItems: 'center', gap: space.s, transform: [{ translateY: lifted ? drag.dy : shift }] },
-                lifted && { zIndex: 1 },
-                drag && !lifted && { transitionProperty: 'transform', transitionDuration: 160 },
-              ]}
-            >
-              <SectionRow
-                title={sectionNames[s.id]}
-                index={index}
-                count={layout.length}
-                shown={s.shown}
-                lifted={lifted}
-                onGrab={(y) => onGrab(index, y)}
-                onDrag={onDrag}
-                onDrop={onDrop}
-                onMove={(to) => save(moved(index, to))}
-                onShow={(shown) => save(layout.map((x) => (x === s ? { ...x, shown } : x)))}
-              />
-            </Animated.View>
-          );
-        })}
+        {layout.map((s, index) => (
+          <SectionRow
+            key={s.id}
+            title={sectionNames[s.id]}
+            index={index}
+            count={layout.length}
+            row={row}
+            shown={s.shown}
+            activeIndex={activeIndex}
+            targetSlot={targetSlot}
+            dragY={dragY}
+            onDragging={onDragging}
+            onDrop={commitDrop}
+            onMove={(to) => save(moveItem(layout, index, to))}
+            onShow={(shown) => save(layout.map((x) => (x === s ? { ...x, shown } : x)))}
+          />
+        ))}
       </View>
       <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>Start stays first. Drag the handle to reorder.</Txt>
     </View>
@@ -556,28 +557,101 @@ type SectionRowProps = {
   title: string;
   index: number;
   count: number;
+  row: number;
   shown: boolean;
-  lifted: boolean;
-  onGrab: (y: number) => void;
-  onDrag: (y: number) => void;
-  onDrop: () => void;
+  activeIndex: SharedValue<number>;
+  targetSlot: SharedValue<number>;
+  dragY: SharedValue<number>;
+  onDragging: (on: boolean) => void;
+  onDrop: (from: number, to: number) => void;
   onMove: (to: number) => void;
   onShow: (shown: boolean) => void;
 };
 
-function SectionRow({ title, index, count, shown, lifted, onGrab, onDrag, onDrop, onMove, onShow }: SectionRowProps) {
+function SectionRow({ title, index, count, row, shown, activeIndex, targetSlot, dragY, onDragging, onDrop, onMove, onShow }: SectionRowProps) {
   const c = useColors();
-  const pan = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onPanResponderTerminationRequest: () => false,
-    onPanResponderGrant: (e) => onGrab(e.nativeEvent.pageY),
-    onPanResponderMove: (e) => onDrag(e.nativeEvent.pageY),
-    onPanResponderRelease: onDrop,
-    onPanResponderTerminate: onDrop,
+  const reduced = useReducedMotion();
+
+  const pan = useMemo(
+    () =>
+      Gesture.Pan()
+        .minDistance(2)
+        .onStart(() => {
+          activeIndex.set(index);
+          targetSlot.set(index);
+          dragY.set(0);
+          scheduleOnRN(onDragging, true);
+          scheduleOnRN(hapticLight);
+        })
+        .onUpdate((e) => {
+          const minY = -index * row;
+          const maxY = (count - 1 - index) * row;
+          const raw = e.translationY;
+          const clamped =
+            raw < minY
+              ? minY + rubberband(raw - minY, row * 2, 0.35)
+              : raw > maxY
+                ? maxY + rubberband(raw - maxY, row * 2, 0.35)
+                : raw;
+          dragY.set(clamped);
+          const next = Math.max(0, Math.min(count - 1, index + Math.round(raw / row)));
+          targetSlot.set(next);
+        })
+        .onEnd(() => {
+          const from = activeIndex.get();
+          const to = targetSlot.get();
+          const settleY = (to - from) * row;
+          dragY.set(
+            withSpring(
+              settleY,
+              { duration: 180, dampingRatio: 1, reduceMotion: ReduceMotion.System },
+              () => {
+                activeIndex.set(-1);
+                targetSlot.set(-1);
+                dragY.set(0);
+                scheduleOnRN(onDrop, from, to);
+              },
+            ),
+          );
+        })
+        .onFinalize((_e, success) => {
+          if (!success && activeIndex.get() === index) {
+            activeIndex.set(-1);
+            targetSlot.set(-1);
+            dragY.set(0);
+            scheduleOnRN(onDragging, false);
+          }
+        }),
+    [activeIndex, count, dragY, index, onDragging, onDrop, row, targetSlot],
+  );
+
+  const rowStyle = useAnimatedStyle(() => {
+    const from = activeIndex.get();
+    const to = targetSlot.get();
+    const lifted = from === index;
+    if (lifted) {
+      return {
+        zIndex: 10,
+        transform: [{ translateY: dragY.get() }, { scale: reduced ? 1 : withTiming(1.02, { duration: 140, easing: EASE_OUT }) }],
+      };
+    }
+    const shift = from < 0 ? 0 : from < index && index <= to ? -row : to <= index && index < from ? row : 0;
+    return {
+      zIndex: 0,
+      transform: [
+        { translateY: from < 0 ? 0 : withTiming(shift, { duration: 180, easing: EASE_OUT }) },
+        { scale: 1 },
+      ],
+    };
   });
+
+  const surfaceStyle = useAnimatedStyle(() => ({
+    backgroundColor: activeIndex.get() === index ? c.raised : 'transparent',
+  }));
+
   return (
-    <>
-      <View
+    <Animated.View style={[{ height: row, flexDirection: 'row', alignItems: 'center', gap: space.s }, rowStyle]}>
+      <Animated.View
         accessible
         accessibilityLabel={`${title}, position ${index + 1} of ${count}`}
         accessibilityActions={[{ name: 'moveUp', label: 'Move up' }, { name: 'moveDown', label: 'Move down' }]}
@@ -585,22 +659,27 @@ function SectionRow({ title, index, count, shown, lifted, onGrab, onDrag, onDrop
           const to = index + (e.nativeEvent.actionName === 'moveDown' ? 1 : -1);
           if (to >= 0 && to < count) onMove(to);
         }}
-        style={{ flex: 1, flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', marginVertical: space.xs / 2, borderRadius: radius.s, paddingRight: space.m, backgroundColor: lifted ? c.raised : undefined }}
+        style={[{ flex: 1, flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', marginVertical: space.xs / 2, borderRadius: radius.s, paddingRight: space.m }, surfaceStyle]}
       >
-        <View {...pan.panHandlers} style={{ width: ROW, height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-          <Icon of={ListIcon} tone="muted" />
-        </View>
+        <GestureDetector gesture={pan}>
+          <View style={{ width: ROW, height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+            <Icon of={ListIcon} tone="muted" />
+          </View>
+        </GestureDetector>
         <Txt variant="label" tone={shown ? undefined : 'muted'} numberOfLines={1} style={{ flex: 1 }}>{title}</Txt>
-      </View>
+      </Animated.View>
       <Tap
         accessibilityRole="switch"
         accessibilityLabel={`Show ${title}`}
         accessibilityState={{ checked: shown }}
-        onPress={() => onShow(!shown)}
+        onPress={() => {
+          hapticSelection();
+          onShow(!shown);
+        }}
         style={{ minWidth: 88, paddingHorizontal: space.s, alignItems: 'center', borderRadius: radius.s, backgroundColor: shown ? c.accent : c.raised }}
       >
         <Txt variant="label" tone={shown ? 'onAccent' : 'muted'}>{shown ? 'Shown' : 'Hidden'}</Txt>
       </Tap>
-    </>
+    </Animated.View>
   );
 }

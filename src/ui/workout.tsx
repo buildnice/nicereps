@@ -1,9 +1,10 @@
 import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
-import * as Haptics from 'expo-haptics';
 import { router, useFocusEffect } from 'expo-router';
 import { type Ref, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, AppState, type TextProps, BackHandler, Platform, Image, Keyboard, KeyboardAvoidingView, PanResponder, ScrollView, StyleSheet, TextInput, useWindowDimensions, Vibration, View } from 'react-native';
-import Animated, { Easing, FadeIn, FadeOut, interpolateColor, Keyframe, LayoutAnimationConfig, type SharedValue, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import { AccessibilityInfo, AppState, type TextProps, BackHandler, Platform, Image, Keyboard, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, useWindowDimensions, Vibration, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, { Easing, Extrapolation, interpolate, interpolateColor, Keyframe, LayoutAnimationConfig, ReduceMotion, type SharedValue, useAnimatedReaction, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { ArrowDownIcon } from 'phosphor-react-native/src/icons/ArrowDown';
 import { ArrowUpIcon } from 'phosphor-react-native/src/icons/ArrowUp';
 import { CaretDownIcon } from 'phosphor-react-native/src/icons/CaretDown';
@@ -35,6 +36,7 @@ import { MusclesWorked, Tiles } from './detail';
 import { dayLabel, parseDate, Row, useNow } from './home';
 import { parse, type Draft } from './draft';
 import { Keypad, styles as sheet } from './keypad';
+import { EASE_OUT, EASE_SHEET, ENTER_DOCK, ENTER_EXPAND, EXIT_COLLAPSE, EXIT_DOCK, hapticMedium, hapticSelection, hapticSuccess, LAYOUT_ROW, project, rubberband } from './motion';
 import { BottomSheet, CLOSE_MS, OPEN_MS } from './sheet';
 import { clock, describeSet, Digits, Icon, inUnit, noteInput, radius, space, Tap, touch, Txt, type, useColors, usePrototype } from './theme';
 
@@ -100,12 +102,20 @@ function useResumes() {
 
 function TimerCard({ timer, onChange, onEdit }: { timer: Timer; onChange: (timer: Timer | null) => void; onEdit?: (seconds: number) => void }) {
   const c = useColors();
+  const reduced = useReducedMotion();
   const { fontScale } = useWindowDimensions();
   const elapsed = Math.max(0, useNow() - timer.startedAt) / 1000;
   const phase = phaseAt(timer.phases, elapsed);
   const player = useAudioPlayer(require('../../assets/timer.wav'));
   const { ended, since } = phaseEnds(timer.phases, elapsed);
   const seen = useRef(ended);
+  const progress = useSharedValue(1);
+  const donePulse = useSharedValue(1);
+  const phaseKey = phase ? `${timer.startedAt}:${phase.index}:${phase.seconds}` : '';
+  const phaseRemaining = phase ? Math.max(0, phase.remaining) : 0;
+  const phaseTotal = phase ? Math.max(1, phase.seconds) : 1;
+  const isDone = !!phase && phase.remaining <= 0;
+
   useEffect(() => void setAudioModeAsync({ playsInSilentMode: false, interruptionMode: 'mixWithOthers' }), []);
   useEffect(() => {
     if (ended > seen.current && since < 2 && AppState.currentState === 'active') {
@@ -119,12 +129,38 @@ function TimerCard({ timer, onChange, onEdit }: { timer: Timer; onChange: (timer
     }
     seen.current = ended;
   }, [ended, since, player]);
+
+  // Smooth continuous UI-thread countdown bar — zero JS frames between second ticks.
+  useEffect(() => {
+    if (!phaseKey) return;
+    const frac = Math.max(0, Math.min(1, phaseRemaining / phaseTotal));
+    progress.set(frac);
+    if (phaseRemaining > 0) {
+      progress.set(withTiming(0, { duration: phaseRemaining * 1000, easing: Easing.linear }));
+    }
+    // Intentionally sync only when the phase starts or its total length changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phaseKey, progress]);
+
+  useEffect(() => {
+    if (isDone && !reduced) {
+      donePulse.set(withRepeat(withSequence(withTiming(0.82, { duration: 420, easing: EASE_OUT }), withTiming(1, { duration: 420, easing: EASE_OUT })), -1, true));
+    } else {
+      donePulse.set(withTiming(1, { duration: 160, easing: EASE_OUT }));
+    }
+  }, [isDone, reduced, donePulse]);
+
+  const barStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: progress.get() }],
+  }));
+  const cardPulseStyle = useAnimatedStyle(() => ({ opacity: donePulse.get() }));
+
   if (!phase || phase.remaining <= -3) return null;
   return (
     <Animated.View
-      entering={FadeIn.duration(160)}
-      exiting={FadeOut.duration(160)}
-      style={[styles.rest, { backgroundColor: c.text }]}
+      entering={ENTER_DOCK}
+      exiting={EXIT_DOCK}
+      style={[styles.rest, { backgroundColor: c.text }, cardPulseStyle]}
     >
       <View>
         <Txt variant="caps" accessibilityLiveRegion="polite" style={{ color: c.bg, opacity: 0.6 }}>{phase.remaining > 0 ? phase.label : `${phase.label} done`}</Txt>
@@ -146,6 +182,9 @@ function TimerCard({ timer, onChange, onEdit }: { timer: Timer; onChange: (timer
         <Tap accessibilityLabel="Stop timer" onPress={() => onChange(null)} style={[styles.pill, { borderColor: c.bg }]}>
           <Txt variant="label" style={{ color: c.bg }}>Skip</Txt>
         </Tap>
+      </View>
+      <View pointerEvents="none" style={[styles.restTrack, { backgroundColor: `${c.bg}24` }]}>
+        <Animated.View style={[styles.restFill, { backgroundColor: c.bg }, barStyle]} />
       </View>
     </Animated.View>
   );
@@ -228,12 +267,17 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
     const sub = AppState.addEventListener('change', (state) => state === 'active' && scheduleTimer(timer, false));
     return () => sub.remove();
   }, [timer, finished]);
-  // Animate only bottom: a layout transition on the dock froze it on a stale frame when its timer card exited or the app paused.
-  const dockBottom = edit ? sheetHeight + space.s : insets.bottom + space.m;
+  // Animate transform.translateY instead of layout `bottom` so keypad slides never trigger Yoga layout passes.
+  const dockBase = insets.bottom + space.m;
+  const dockShift = edit ? -Math.max(0, sheetHeight + space.s - dockBase) : 0;
   const dockMs = edit ? OPEN_MS : CLOSE_MS;
+  const dockY = useSharedValue(0);
   // Android drops a dock move made in the background (the keypad closes on leaving the app), so rerun it on return.
   const resumes = useResumes();
-  const dockStyle = useAnimatedStyle(() => ({ bottom: withTiming(dockBottom, { duration: dockMs }) }), [dockBottom, dockMs, resumes]);
+  useEffect(() => {
+    dockY.set(reduce ? dockShift : withTiming(dockShift, { duration: dockMs, easing: edit ? EASE_SHEET : EASE_OUT }));
+  }, [dockShift, dockMs, edit, reduce, resumes, dockY]);
+  const dockStyle = useAnimatedStyle(() => ({ transform: [{ translateY: dockY.get() }] }));
 
   useEffect(() => {
     if (hidden) return;
@@ -300,7 +344,10 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
     update(set.id, { completed: !set.completed });
     const pr = !set.completed && ops.prSets(db, ops.getWorkout(db, id)).has(set.id);
     if (pr) AccessibilityInfo.announceForAccessibility('Personal record');
-    if (!set.completed && alerts().haptics) void (pr ? Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success) : Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium));
+    if (!set.completed) {
+      if (pr) hapticSuccess();
+      else hapticMedium();
+    }
     if (!set.completed && !finished) {
       startTimer(exercise.name, [{ label: 'Rest', seconds: set.rest ?? exercise.rest }], set.id);
       const to = advance(exercises.map((x) => ({ ...x, sets: x.sets.map((s) => (s.id === set.id ? { ...s, completed: true } : s)) })), exercise.id);
@@ -536,7 +583,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
               </Tap>
             )}
             {menu === exercise.id && (
-              <Animated.View entering={FadeIn.duration(160)} style={{ gap: space.s, marginBottom: space.s }}>
+              <Animated.View entering={ENTER_EXPAND} style={{ gap: space.s, marginBottom: space.s }}>
                 <Txt variant="meta" tone="muted">{progress}</Txt>
                 {exercise.mode === 'reps' && (
                   <Tap
@@ -580,7 +627,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
                   />
                 )}
                 {copying === exercise.id && (
-                  <Animated.View entering={FadeIn.duration(160)}>
+                  <Animated.View entering={ENTER_EXPAND}>
                     <NewExercise
                       from={exercise.exerciseId}
                       onFocus={() => setEdit(null)}
@@ -592,7 +639,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
                   </Animated.View>
                 )}
                 {guide && howTo === exercise.id && (
-                  <Animated.View entering={FadeIn.duration(160)} style={{ gap: space.s }}>
+                  <Animated.View entering={ENTER_EXPAND} style={{ gap: space.s }}>
                     <View style={{ flexDirection: 'row', gap: space.s }}>
                       {(images[exercise.source!] ?? []).map((image, i, all) => (
                         <Image key={i} source={image} accessibilityLabel={`${exercise.name}, picture ${i + 1} of ${all.length}`} style={[styles.picture, { backgroundColor: c.raised }]} />
@@ -698,11 +745,11 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
 
       <Animated.View
         onLayout={(event) => setDockHeight(event.nativeEvent.layout.height)}
-        style={[styles.dock, dockStyle]}
+        style={[styles.dock, { bottom: dockBase }, dockStyle]}
       >
         {timer && <TimerCard timer={timer} onChange={setTimer} onEdit={timer.set ? editRest : undefined} />}
         {cta === 'show' && !finished && (
-          <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(160)}>
+          <Animated.View entering={ENTER_DOCK} exiting={EXIT_DOCK}>
             <Tap onPress={finish} style={[styles.done, { backgroundColor: c.accent }]}>
               <Txt tone="onAccent" variant="label">Finish</Txt>
             </Tap>
@@ -797,7 +844,7 @@ export function ExercisePicker({ exclude, onPick, onFocus, create = true, mode }
   const found = ops.listExercises(db, query, 51 + exclude.length, copying ? null : mode).filter((x) => copying || !exclude.includes(x.id));
 
   return (
-    <Animated.View entering={FadeIn.duration(160)} style={[styles.card, { backgroundColor: c.surface, paddingVertical: space.xs }]}>
+    <Animated.View entering={ENTER_EXPAND} style={[styles.card, { backgroundColor: c.surface, paddingVertical: space.xs }]}>
       <TextInput
         value={query}
         onChangeText={setQuery}
@@ -981,7 +1028,11 @@ const popIn = new Keyframe({
   0: { opacity: 0, transform: [{ scale: 0.8 }] },
   55: { opacity: 1, transform: [{ scale: 1.12 }], easing: Easing.bezier(0.23, 1, 0.32, 1) },
   100: { transform: [{ scale: 1 }], easing: Easing.bezier(0.77, 0, 0.175, 1) },
-}).duration(320).delay(160);
+}).duration(320).delay(160).reduceMotion(ReduceMotion.System);
+const prBurst = new Keyframe({
+  0: { opacity: 0.65, transform: [{ scale: 0.92 }] },
+  100: { opacity: 0, transform: [{ scale: 1.55 }], easing: Easing.bezier(0.23, 1, 0.32, 1) },
+}).duration(460).delay(180).reduceMotion(ReduceMotion.System);
 const needReps = 'Enter reps to complete this set, 0 if none';
 export const fieldNames: Record<OptionalField, string> = { targetRpe: 'Target RPE', rpe: 'RPE', rest: 'Rest', comment: 'Comment', plates: 'Plates' };
 
@@ -990,7 +1041,7 @@ export const setLabel = (sets: { type: string }[], j: number) =>
 
 function Undo({ onUndo }: { onUndo: () => void }) {
   return (
-    <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(160)}>
+    <Animated.View entering={ENTER_EXPAND} exiting={EXIT_COLLAPSE} layout={LAYOUT_ROW}>
       <Tap accessibilityLabel="Set deleted, undo" onPress={onUndo} style={[styles.set, { justifyContent: 'space-between' }]}>
         <Txt variant="meta" tone="muted">Set deleted</Txt>
         <Txt variant="label">Undo</Txt>
@@ -1026,45 +1077,70 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
   const load = visible.includes('plates') && kit && weight > 0 ? loadPlates(weight, kit) : null;
   const plates = load && `${load.side.length ? `Per side ${load.side.join(' · ')}` : 'Bar only'}${load.weight === weight ? '' : ` (${load.weight} ${units.weight})`}`;
   const x = useSharedValue(0);
+  const startX = useSharedValue(0);
   const slide = useAnimatedStyle(() => ({ transform: [{ translateX: x.get() }] }));
   const reduce = useReducedMotion();
+  const actionsStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(x.get(), [-ACTIONS, -16, 0], [1, 0.55, 0], Extrapolation.CLAMP),
+    transform: [{ scale: reduce ? 1 : interpolate(x.get(), [-ACTIONS, -16, 0], [1, 0.88, 0.82], Extrapolation.CLAMP) }],
+  }));
   const warnings = [oddText, missing && needReps, flagged && 'Not completed · tap Finish again to finish anyway'].filter((w): w is string => !!w);
   const glow = useSharedValue(1);
   const pulse = useAnimatedStyle(() => ({ opacity: glow.get() }));
   const warned = warnings.join();
   useEffect(() => {
-    if (warned && !reduce) glow.set(withRepeat(withSequence(withTiming(0.35, { duration: 300 }), withTiming(1, { duration: 300 })), 2));
+    if (warned && !reduce) glow.set(withRepeat(withSequence(withTiming(0.35, { duration: 300, easing: EASE_OUT }), withTiming(1, { duration: 300, easing: EASE_OUT })), 2));
   }, [warned, reduce, glow]);
   const fill = useSharedValue(set.completed ? 1 : 0);
-  useEffect(() => fill.set(reduce ? +set.completed : withTiming(+set.completed, { duration: 240 })), [set.completed, reduce, fill]);
+  const checkScale = useSharedValue(1);
+  const wasCompleted = useRef(set.completed);
+  useEffect(() => {
+    fill.set(reduce ? +set.completed : withTiming(+set.completed, { duration: 240, easing: EASE_OUT }));
+    if (set.completed && !wasCompleted.current && !reduce) {
+      checkScale.set(
+        withSequence(
+          withTiming(0.8, { duration: 55, easing: EASE_OUT }),
+          withSpring(1, { duration: 320, dampingRatio: 0.62, reduceMotion: ReduceMotion.System }),
+        ),
+      );
+    }
+    wasCompleted.current = set.completed;
+  }, [set.completed, reduce, fill, checkScale]);
   const resumes = useResumes();
   const sweep = useAnimatedStyle(() => ({ transform: [{ scaleX: fill.get() }] }));
+  const checkStyle = useAnimatedStyle(() => ({ transform: [{ scale: checkScale.get() }] }));
   const ink = set.completed ? c.bg : undefined;
   const soft = `${c.bg}99`;
-  const [swipe] = useState(() => {
-    let from = 0;
-    let past = false;
-    return PanResponder.create({
-      onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
-      onPanResponderGrant: () => {
-        from = x.get();
-        past = from < -ACTIONS / 2;
-      },
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderMove: (_e, g) => {
-        const to = Math.min(0, Math.max(-ACTIONS, from + g.dx));
-        x.set(to);
-        if (to < -ACTIONS / 2 !== past) {
-          past = !past;
-          if (alerts().haptics) void Haptics.selectionAsync();
-        }
-      },
-      onPanResponderRelease: (_e, g) => x.set(withTiming(from + g.dx < -ACTIONS / 2 ? -ACTIONS : 0, { duration: 160 })),
-      onPanResponderTerminate: () => x.set(withTiming(from, { duration: 160 })),
-    });
-  });
+
+  useAnimatedReaction(
+    () => x.get() < -ACTIONS / 2,
+    (isPast, wasPast) => {
+      if (wasPast !== null && isPast !== wasPast) scheduleOnRN(hapticSelection);
+    },
+  );
+
+  const swipe = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-10, 10])
+        .failOffsetY([-10, 10])
+        .onStart(() => {
+          startX.set(x.get());
+        })
+        .onUpdate((e) => {
+          const raw = startX.get() + e.translationX;
+          const next = raw > 0 ? rubberband(raw, ACTIONS, 0.12) : raw < -ACTIONS ? -ACTIONS + rubberband(raw + ACTIONS, ACTIONS, 0.35) : raw;
+          x.set(next);
+        })
+        .onEnd((e) => {
+          const projected = x.get() + project(e.velocityX);
+          const to = projected < -ACTIONS / 2 ? -ACTIONS : 0;
+          x.set(withSpring(to, { duration: 300, dampingRatio: 0.86, velocity: e.velocityX, reduceMotion: ReduceMotion.System }));
+        }),
+    [startX, x],
+  );
   const act = (run: () => void) => {
-    x.set(0);
+    x.set(reduce ? 0 : withTiming(0, { duration: 180, easing: EASE_OUT }));
     run();
   };
   const shown = (field: Field) => (editing?.field === field ? typed(field, editing.text) : fieldText(field, set[field]));
@@ -1079,16 +1155,17 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
   };
 
   return (
-    <View style={{ overflow: 'hidden' }}>
-      <View style={styles.swipeActions} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <Animated.View layout={LAYOUT_ROW} style={{ overflow: 'hidden' }}>
+      <Animated.View style={[styles.swipeActions, actionsStyle]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         <Tap accessibilityLabel={`Set ${n} options`} onPress={() => act(pick)} style={[styles.swipeAction, { backgroundColor: c.raised }]}>
           <Icon of={DotsThreeVerticalIcon} />
         </Tap>
         <Tap accessibilityLabel={`Delete set ${n}`} onPress={() => act(onDelete)} style={styles.swipeAction}>
           <Icon of={TrashIcon} tone="danger" />
         </Tap>
-      </View>
-      <Animated.View {...swipe.panHandlers} style={[{ backgroundColor: c.surface }, slide]}>
+      </Animated.View>
+      <GestureDetector gesture={swipe}>
+      <Animated.View style={[{ backgroundColor: c.surface }, slide]}>
         <View key={resumes}>
           <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.fill, { backgroundColor: c.text }, sweep]} />
           <LayoutAnimationConfig skipEntering>
@@ -1120,21 +1197,26 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
               ))}
               {mode === 'check' && <Ink fill={fill} at={0.15} from={c.muted} to={c.bg} variant="meta" style={{ flex: 1 }}>{set.completed ? 'Done' : 'Mark complete'}</Ink>}
               {pr && (
-                <Animated.View entering={popIn} accessible accessibilityLabel="Personal record" style={[styles.badge, { backgroundColor: c.bg }]}>
-                  <Txt variant="caps">◆ PR</Txt>
-                </Animated.View>
+                <View style={{ justifyContent: 'center', alignItems: 'center' }}>
+                  {!reduce && <Animated.View pointerEvents="none" entering={prBurst} style={[styles.prHalo, { borderColor: c.bg }]} />}
+                  <Animated.View entering={popIn} accessible accessibilityLabel="Personal record" style={[styles.badge, { backgroundColor: c.bg }]}>
+                    <Txt variant="caps">◆ PR</Txt>
+                  </Animated.View>
+                </View>
               )}
-              <Tap
-                accessibilityRole="checkbox"
-                accessibilityLabel={`Complete set ${n}`}
-                accessibilityState={{ checked: set.completed }}
-                onPress={onComplete}
-                hitSlop={11}
-                style={[styles.check, set.completed ? { backgroundColor: c.bg, borderColor: c.bg } : { borderColor: c.faint }]}
-              >
-                {flagged && <Animated.View pointerEvents="none" style={[styles.ring, { top: -2, left: -2, right: -2, bottom: -2, borderRadius: radius.pill, borderWidth: 3, borderColor: c.warning }, pulse]} />}
-                {set.completed && <Icon of={CheckIcon} size="s" />}
-              </Tap>
+              <Animated.View style={checkStyle}>
+                <Tap
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={`Complete set ${n}`}
+                  accessibilityState={{ checked: set.completed }}
+                  onPress={onComplete}
+                  hitSlop={11}
+                  style={[styles.check, set.completed ? { backgroundColor: c.bg, borderColor: c.bg } : { borderColor: c.faint }]}
+                >
+                  {flagged && <Animated.View pointerEvents="none" style={[styles.ring, { top: -2, left: -2, right: -2, bottom: -2, borderRadius: radius.pill, borderWidth: 3, borderColor: c.warning }, pulse]} />}
+                  {set.completed && <Icon of={CheckIcon} size="s" />}
+                </Tap>
+              </Animated.View>
             </View>
           </LayoutAnimationConfig>
           {(prev || bodyWeight !== undefined || plates || warnings.length > 0) && (
@@ -1206,6 +1288,7 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
           />
         )}
       </Animated.View>
+      </GestureDetector>
       <BottomSheet modal open={picking} onClose={() => setPicking(false)}>
         <View style={[sheet.sheet, { backgroundColor: c.raised, borderColor: c.line, paddingBottom: insets.bottom + space.s }]}>
           <View style={[sheet.grabber, { backgroundColor: c.faint }]} />
@@ -1237,7 +1320,7 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
           </View>
         </View>
       </BottomSheet>
-    </View>
+    </Animated.View>
   );
 }
 
@@ -1260,6 +1343,7 @@ const styles = StyleSheet.create({
   notes: { flexDirection: 'row', flexWrap: 'wrap', marginTop: -space.s, paddingBottom: space.xs },
   bodyWeight: { paddingLeft: space.s, borderRadius: radius.s },
   badge: { borderRadius: radius.pill, paddingHorizontal: space.s, paddingVertical: 2 },
+  prHalo: { position: 'absolute', top: -2, left: -2, right: -2, bottom: -2, borderRadius: radius.pill, borderWidth: 1.5 },
   prev: { alignSelf: 'flex-start', minHeight: 28, paddingLeft: space.s, paddingRight: space.m },
   set: { flexDirection: 'row', alignItems: 'center', gap: space.s, minHeight: 68, paddingHorizontal: space.s },
   field: { flex: 1, flexDirection: 'row', alignItems: 'baseline', justifyContent: 'center', borderRadius: radius.s, minHeight: 46, paddingTop: 11 },
@@ -1276,7 +1360,9 @@ const styles = StyleSheet.create({
   done: { marginHorizontal: space.m, minHeight: touch.primary, borderRadius: radius.l, alignItems: 'center', justifyContent: 'center' },
   iconAction: { flexDirection: 'row', justifyContent: 'center', gap: space.xs },
   dock: { position: 'absolute', left: 0, right: 0, gap: space.s },
-  rest: { marginHorizontal: space.m, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.m, borderRadius: radius.l, padding: space.l },
+  rest: { marginHorizontal: space.m, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.m, borderRadius: radius.l, padding: space.l, overflow: 'hidden' },
+  restTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3 },
+  restFill: { height: '100%', width: '100%', opacity: 0.7, transformOrigin: 'left' },
   note: { borderRadius: radius.s, paddingHorizontal: space.m, minHeight: touch.min, ...type.input, marginTop: space.s },
   chip: { paddingHorizontal: space.m, borderRadius: radius.pill },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.s, marginTop: space.s },
