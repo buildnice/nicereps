@@ -14,32 +14,38 @@ Show recorded data as data, never in the control that captured it. A recap or su
 HOME (one vertical scroll; no tabs)
   Start workout  ->  Planned today / Recent sessions (last done) / Templates / Fresh
   Getting started -> Start, planning and Import data; until there is data
-  12-week dots   ->  Day sessions and plan, inline; the grid ends 7 days after today
-                     for planning: every weekday or this day only
+  12-week dots   ->  Day sessions and plan, inline (streak in header when active);
+                     the grid ends 7 days after today for planning
   Muscle sets    ->  Last 7 days breakdown, inline
-  Recent work    ->  Workout page (summary, check-in, muscles, exercises, repeat,
-                     edit, save as template, share image, delete); Finish opens
-                     it after the check-in (sleep, feeling, energy 1–5, note)
-  Templates      ->  Summary, start, edit, delete, inline
-  Measurements   ->  Last-measured parts with trend and guide, inline;
+  Recent work    ->  Workout page (summary, delta, check-in, muscles bars/body map,
+                     exercises, repeat, edit, update template, save as template,
+                     share image, share text, delete); Show all opens History page
+                     (searchable full history by month + full monthly calendar)
+  Templates      ->  Folders, starter packs, summary, start, duplicate, edit, delete, inline
+  Measurements   ->  Last-measured parts with scrubbable trend and guide, inline;
                      + opens Log measurements (date, photos, parts);
                      View all page (progress by day or month, star series)
-  Stats          ->  Past week volume opens Volume page (range, weekly trend);
-                     starred PRs open their lift page; Show all opens Stats
-                     page (volume range, PRs, lifts opening their lift page)
+  Stats          ->  Past week volume opens Volume page (range, scrubbable weekly trend);
+                     starred PRs open their lift page; Calculators & Exercises pills;
+                     Show all opens Stats page (consistency streaks, volume, PRs,
+                     interactive front/back muscle map & balance, readiness, tools,
+                     lifts opening their lift page)
   Settings       ->  Page under a back header
 
 ACTIVE WORKOUT (replaces home content)
   Workout header ->  Name (✎ to rename) / elapsed time / finish / discard
-  Exercise list  ->  Tap to expand sets and notes; ⋮ for bar and notes, and a sheet of history, how-to, copy, swap
-  Set row        ->  Weight + reps (target greyed) + large Complete target
-                     bodyweight lifts show + body weight under weight; tap to log it;
-                     with no added weight, the field shows BW greyed
-  Prev line      ->  Matching set from last session; tap copies it. "· target reps hit - time to increment" when every working set met its target
-  Below the list ->  Tiles, muscles worked
-  Bottom dock    ->  Rest timer; full-width Finish the first time every set is complete
-  Optional row   ->  Target RPE / logged RPE / rest / comment
-  Add exercise   ->  Local searchable catalog and custom entry; Start from copies an exercise into it
+  Exercise list  ->  Tap to expand sets and notes; ⋮ for bar, default rest, notes,
+                     and a sheet of history, how-to, warm-up sets, copy, swap
+  Set row        ->  Weight + reps (target or min–max range greyed) + large Complete target
+                     set label cycles working, warm-up (W), drop (D), failure (F);
+                     plates line taps open visual barbell plate diagram
+  Duration tools ->  Inline/docked Stopwatch (count-up -> Log to set) and Countdown
+  Prev line      ->  Matching set from last session; tap copies it. "· target reps hit - time to increment" when every working set met its target (or max target)
+  Below the list ->  Live tiles, session delta vs last run, muscles worked
+  Bottom dock    ->  Stopwatch (when viewing another exercise), rest timer, full-width Finish
+  Optional row   ->  Target RPE/RIR · logged RPE/RIR · rest · comment
+  Keypad         ->  In-app numeric/duration keypad with quick − / + step pills
+  Add exercise   ->  Ranked local catalog with All/Recent/Custom, Muscle & Equipment filters
 ```
 
 The picker's **New exercise** form has a **Start from** row (**Blank** or the copied exercise's name). Tapping it marks the row and turns the search results into copy rows, excluded exercises included, under **Tap the exercise to start from.**; tapping one fills the form, and a muted **Start blank** clears it. The form holds the name, mode chips, an **Equipment** field and the muscle chips, then **Add new exercise**.
@@ -56,8 +62,10 @@ Templates are plans, not workouts. A template row expands to its exercises with 
 - A completed set that sets a PR shows a **◆ PR** pill in `bg` with `text` caps between its fields and its check, and is announced as a personal record. On completion it fades in from 0.8 scale, overshoots to 1.12 and settles at 1, over 320 ms after a 160 ms delay so the sweep reaches it first, accompanied by a subtle expanding monochrome halo ring; it does not replay when the workout reopens. Reduced motion shows it at once. Un-completing the set removes it.
 - Haptics: a medium impact on completing a set (a success notification when it sets a PR), a selection tick on each keypad key, segmented control change, heatmap dot tap, sparkline scrub snap, star toggle, onboarding page snap, and when a set swipe crosses the point where release opens or closes it, plus a light impact when a dragged sheet snaps home or a Settings section lifts. A timer phase ending in the foreground plays the chime (`assets/timer.wav`, generated for nicereps) and vibrates 300 ms twice, each behind its Settings switch (Sound, Haptics); Haptics also gates every tick and impact above.
 - Swipe a set and tap ⋮ to open its field list in a modal bottom sheet, a switch per optional field, titled **Set N fields** with **Done**; Done, the backdrop or a drag down closes it. Each switched-on field other than Plates shows under the set row, where tapping it opens the keypad (Target RPE, RPE, Rest) or keyboard (Comment). Switching a field off hides it and keeps its value; a checked Plates line stays under the weight. Which fields are checked is saved on the set, and a new set or copied workout carries it. Sets saved before per-field choices have every field checked when their options were open or any was used. Saving a workout as a template keeps whether a set showed fields. RPE values can be changed at any time.
-- Use the in-app keypad for every number entry (weight, reps, RPE, rest, measurements), identical on iOS and Android: large keys in an elevated bottom sheet with a grabber, a title, and **Done**. Every key runs its press scale and tint highlight purely on the UI thread with zero React re-renders. The sheet slides up in 280 ms (`cubic-bezier(0.32, 0.72, 0, 1)`) and closes in 160 ms; dragging it runs on the UI thread with upward rubber-band resistance, momentum projection dismissal, and velocity handoff into a spring, and the floating rest dock tracks it via GPU `translateY` without layout passes. The rest timer card draws a continuous GPU-scaled progress bar along its bottom edge and pulses gently once a phase ends. The first key replaces the value. Tap another field, in a workout or a template, to move to it while the sheet stays open. Opening the sheet scrolls the active field above it; text fields stay above the system keyboard. Durations (time, recovery, rest) show a large `00:00:00` above the keys; digits shift in from the right, so 1, 0, 0 is one minute, up to 99:59:59. Duration fields show `m:ss` or `h:mm:ss` while typing and after, never a count of seconds. Show the unit and selected duration beside the input. Give timer controls Skip and Extend clear tap targets.
-- Swipe a set left on the UI thread, including its Prev line and any shown fields, with rubber-band resistance and velocity-carrying spring settle, to reveal ⋮ (open that set's field sheet, which adds Plates on a bar exercise) and a bin (delete the set), scaling into view as the row opens. The sheet is the keypad's `raised` sheet with a grabber holding one grouped list with 1dp `line` dividers: each `surface` row has the field name left, muted while off, and a Show/Hide pill right, `accent` when on. Under the set, the shown fields are one `raised` grouped list: each row has the muted field name left and its value right; the comment row is its input, which grows a line at a time as it wraps. Everything under the set row (Prev, plates, body weight, pace, options) runs its full width. Sets have no divider lines; the options sit a step below the Prev line. Tapping a sets/reps set's label cycles it through working, warm-up (W) and drop (D). Working sets are numbered 1, 2, 3 in order, skipping W and D sets, and templates use the same labels. Screen readers announce sets by position, and get the field list toggle and delete as actions on the set label.
+- Use the in-app keypad for every number entry (weight, reps, RPE/RIR, rest, measurements, calculators), identical on iOS and Android: large keys in an elevated bottom sheet with a grabber, a title, optional context-aware quick `−` / `+` step pills (smallest plate pair for weight, `1` for reps, `0.5` for RPE/RIR, `15s` for timers), and **Done**. Every key runs its press scale and tint highlight purely on the UI thread with zero React re-renders. The sheet slides up in 280 ms (`cubic-bezier(0.32, 0.72, 0, 1)`) and closes in 160 ms; dragging it runs on the UI thread with upward rubber-band resistance, momentum projection dismissal, and velocity handoff into a spring, and the floating rest dock tracks it via GPU `translateY` without layout passes. The rest timer card draws a continuous GPU-scaled progress bar along its bottom edge and pulses gently once a phase ends. The first key replaces the value. Tap another field, in a workout or a template, to move to it while the sheet stays open. Opening the sheet scrolls the active field above it; text fields stay above the system keyboard. Durations (time, recovery, rest) show a large `00:00:00` above the keys; digits shift in from the right, so 1, 0, 0 is one minute, up to 99:59:59. Duration fields show `m:ss` or `h:mm:ss` while typing and after, never a count of seconds. Show the unit and selected duration beside the input. Give timer controls Skip and Extend clear tap targets.
+- Swipe a set left on the UI thread, including its Prev line and any shown fields, with rubber-band resistance and velocity-carrying spring settle, to reveal ⋮ (open that set's field sheet, which adds Plates on a bar exercise) and a bin (delete the set), scaling into view as the row opens. The sheet is the keypad's `raised` sheet with a grabber holding one grouped list with 1dp `line` dividers: each `surface` row has the field name left, muted while off, and a Show/Hide pill right, `accent` when on. Under the set, the shown fields are one `raised` grouped list: each row has the muted field name left and its value right; the comment row is its input, which grows a line at a time as it wraps. Everything under the set row (Prev, plates, body weight, pace, options) runs its full width. Sets have no divider lines; the options sit a step below the Prev line. Tapping a sets/reps set's label cycles it through working, warm-up (W), drop (D) and failure (F). Working sets are numbered 1, 2, 3 in order, skipping W, D and F sets, and templates use the same labels. Screen readers announce sets by position, and get the field list toggle and delete as actions on the set label.
+- Full-width trend charts (`TrendChart` in Stats, Volume, Lift Records, and Measurements) draw smooth monotone Skia curves with a subtle vertical monochrome fade and support horizontal UI-thread scrubbing with a vertical hairline guide, halo dot, haptic detent on index change, and live date/value header readout (respecting reduced motion and offering `adjustable` screen-reader actions); compact home sparklines stay non-interactive so scrolling never catches.
+- Monochrome Skia visualizers match the editorial palette without color clutter: `MuscleMap` renders paired gender-neutral Front and Back silhouettes filled in `heat[0..4]` with tap hit-testing and high-contrast selection strokes; `PlateVisual` renders a proportional barbell half-sleeve plate stack with arm's-length weight pills.
 - First-run onboarding is a four-slide horizontal pager driven continuously on the UI thread (`scrollX` shared value): GPU Skia 12-week heatmap wave, interactive set-sweep and rest-timer demo, live Theme and Units setup with gliding segmented pills, and an offline vault pulse with **Get started** and **Import existing data**, plus continuous morphing page pills and top-right **Skip**. All motion, gestures, segmented indicators, bar fills, and stack transitions respect reduced motion (`fade` for stack transitions, zero parallax/overshoot) and enable 120 Hz ProMotion on iOS (`CADisableMinimumFrameDurationOnPhone`).
 - The 12-week dots are 84 days in six rows of 14, read left to right, oldest at top; the last dot is 7 days after today, so future days fill the end of the last row. Tap a dot to expand that day below the grid: its workout list and exact completed-set count; any day from today on also offers **Every <weekday>** and **<date> only** choices. A workout in that list opens its workout page, as in Recent, with the back header titled **12 weeks**. Planned and completed sessions must look distinct.
 - Auto-advance waits 300 ms after a completion so the sweep reads, then collapses the current exercise and expands the next one, closing any open keypad or set options; the rest timer keeps running. The page scrolls only when the newly opened exercise's top third is off-screen, without animation under reduced motion. Editing any set, opening a field, choosing an exercise, or minimising within the wait cancels the move.

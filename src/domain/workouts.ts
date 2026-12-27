@@ -16,8 +16,11 @@ const rpe = (v?: number | null) => v == null || (Number.isFinite(v) && v >= 1 &&
 
 const checkSet = <T extends PlannedSet>(set: T) => {
   if (!setTypes.includes(set.type)) throw new Error(`Invalid set type: ${set.type}`);
-  if (!(Number.isFinite(set.weight) && set.weight >= 0 && Number.isInteger(set.reps) && set.reps >= 0 && whole(set.targetReps)))
+  if (!(Number.isFinite(set.weight) && set.weight >= 0 && Number.isInteger(set.reps) && set.reps >= 0 && whole(set.targetReps) && whole(set.targetRepsMax)))
     throw new Error('Weight and reps must be non-negative numbers');
+  const minTarget = 'completed' in set ? set.targetReps : set.reps;
+  if (set.targetRepsMax != null && minTarget != null && set.targetRepsMax < minTarget)
+    throw new Error('Max target reps must be at least target reps');
   if (![set.duration, set.rounds, set.recovery, set.rest].every(whole) || !amount(set.distance))
     throw new Error('Durations, rounds and distance must be non-negative numbers');
   if (![set.targetRpe, set.rpe].every(rpe)) throw new Error('RPE must be between 1 and 10');
@@ -31,11 +34,12 @@ const entered = <T extends SetFields>(db: Db, workoutExerciseId: string, set: T)
   return set;
 };
 
-const copied = ({ type, weight, unit, reps, duration, distance, distanceUnit, rounds, recovery, rest, targetRpe, options, fields }: PlannedSet) => ({
+const copied = ({ type, weight, unit, reps, targetRepsMax, duration, distance, distanceUnit, rounds, recovery, rest, targetRpe, options, fields }: PlannedSet) => ({
   type,
   weight,
   unit,
   reps,
+  targetRepsMax,
   duration,
   distance,
   distanceUnit,
@@ -59,6 +63,10 @@ export const weightUnit = (db: Db) => (getSetting(db, 'weightUnit') ?? 'kg') as 
 
 export const distanceUnit = (db: Db) => (getSetting(db, 'distanceUnit') ?? 'km') as DistanceUnit;
 
+export const intensityScale = (db: Db) => (getSetting(db, 'intensityScale') ?? 'rpe') as 'rpe' | 'rir';
+
+export const weeklyGoal = (db: Db) => Number(getSetting(db, 'weeklyGoal') ?? 3);
+
 export const choices: Record<string, [string, string[], boolean?]> = {
   weightUnit: ['Weight unit', ['kg', 'lb']],
   lengthUnit: ['Length unit', ['cm', 'in']],
@@ -69,6 +77,10 @@ export const choices: Record<string, [string, string[], boolean?]> = {
   lbPlates: ['lb plates', kitOptions.lb.plates.map(String), true],
   homeOrder: ['Home order', [...homeSections], true],
   homeHidden: ['Hidden home sections', [...homeSections], true],
+  intensityScale: ['Intensity scale', ['rpe', 'rir']],
+  weeklyGoal: ['Weekly workout goal', ['1', '2', '3', '4', '5', '6', '7']],
+  autoSkipDropRest: ['Skip rest before drop sets', ['0', '1']],
+  warmupScheme: ['Warm-up style', ['quick', 'standard', 'heavy']],
 };
 
 export const badSetting = (key: string, value: string) => {
@@ -128,6 +140,8 @@ export const listExercises = q.exercises;
 
 export const listTemplates = q.templates;
 
+export const listTemplateFolders = q.templateFolders;
+
 export const setDefaultMapping = (db: Db, exerciseId: string, mapping: Mapping) =>
   transaction(db, () => q.replaceExerciseMapping(db, exerciseId, checkMapping(mapping)));
 
@@ -144,23 +158,40 @@ const writePlan = (db: Db, id: string, name: string, exercises: Plan) => {
   });
 };
 
-export const createTemplate = (db: Db, name: string, exercises: Plan) =>
+export const createTemplate = (db: Db, name: string, exercises: Plan, folder: string | null = null) =>
   transaction(db, () => {
     const id = createId();
-    q.insertTemplate(db, id, name.trim());
+    q.insertTemplate(db, id, name.trim(), folder?.trim() || null);
     writePlan(db, id, name.trim(), exercises);
     return id;
   });
 
-export const updateTemplate = (db: Db, id: string, name: string, exercises: Plan) =>
+export const updateTemplate = (db: Db, id: string, name: string, exercises: Plan, folder?: string | null) =>
   transaction(db, () => {
-    q.resetTemplate(db, id, name.trim());
+    q.resetTemplate(db, id, name.trim(), folder === undefined ? undefined : (folder?.trim() || null));
     writePlan(db, id, name.trim(), exercises);
   });
 
 export const deleteTemplate = (db: Db, id: string) => transaction(db, () => q.deleteTemplate(db, id));
 
 export const getTemplate = q.templatePlan;
+
+export const duplicateTemplate = (db: Db, id: string, newName?: string): string => {
+  const plan = getTemplate(db, id);
+  let name = newName;
+  if (name === undefined) {
+    const taken = new Set(q.templates(db).map((t) => t.name));
+    name = `${plan.name} (copy)`;
+    for (let n = 2; taken.has(name); n++) name = `${plan.name} (copy ${n})`;
+  }
+  const groups: Record<string, string> = {};
+  const exercises = plan.exercises.map((e) => ({
+    exerciseId: e.exerciseId,
+    superset: e.superset ? (groups[e.superset] ??= createId()) : null,
+    sets: e.sets,
+  }));
+  return createTemplate(db, name, exercises, plan.folder);
+};
 
 const checkTemplate = (db: Db, templateId: string | null) => templateId && q.templatePlan(db, templateId);
 
@@ -198,14 +229,185 @@ export const plannedDays = (db: Db, from: string, days: number) => {
   });
 };
 
-export const templateFromWorkout = (db: Db, workoutId: string, name?: string, keep = { weight: true, reps: true }) => {
+export const templateFromWorkout = (db: Db, workoutId: string, name?: string, keep = { weight: true, reps: true }, folder: string | null = null) => {
   const workout = getWorkout(db, workoutId);
   if (!workout.finishedAt) throw new Error('Finish the workout before saving it as a template');
   const exercises = workout.exercises.map((e) => ({
     ...e,
-    sets: e.sets.map((s) => ({ ...s, options: s.fields != null ? s.fields !== '' : s.options, weight: keep.weight ? s.weight : 0, reps: keep.reps ? s.reps || (s.targetReps ?? 0) : 0 })),
+    sets: e.sets.map(({ completed: _, targetReps, ...s }) => {
+      const reps = keep.reps ? s.reps || (targetReps ?? 0) : 0;
+      const targetRepsMax = keep.reps && s.targetRepsMax != null && s.targetRepsMax >= reps ? s.targetRepsMax : null;
+      return { ...s, options: s.fields != null ? s.fields !== '' : s.options, weight: keep.weight ? s.weight : 0, reps, targetRepsMax };
+    }),
   }));
-  return createTemplate(db, name ?? workout.name, exercises);
+  return createTemplate(db, name ?? workout.name, exercises, folder);
+};
+
+const supersetSignature = (exercises: { superset: string | null }[]) => {
+  const seen = new Map<string, number>();
+  return exercises.map((e) => {
+    if (!e.superset) return null;
+    if (!seen.has(e.superset)) seen.set(e.superset, seen.size);
+    return seen.get(e.superset)!;
+  });
+};
+
+const alignTemplateSets = <T extends { type: q.SetType }, W extends { type: q.SetType }>(templateSets: T[], workoutSets: W[]): (W | undefined)[] => {
+  const warmups = workoutSets.filter((s) => s.type === 'warm-up');
+  const working = workoutSets.filter((s) => s.type !== 'warm-up');
+  let wi = 0;
+  let ni = 0;
+  return templateSets.map((ts) => (ts.type === 'warm-up' ? warmups[wi++] : working[ni++]));
+};
+
+export const workoutDiffersFromTemplate = (
+  db: Db,
+  workoutId: string,
+): { templateId: string; templateName: string; structureChanged: boolean; valuesChanged: boolean } | null => {
+  const workout = getWorkout(db, workoutId);
+  if (!workout.templateId) return null;
+  let plan: ReturnType<typeof getTemplate>;
+  try {
+    plan = getTemplate(db, workout.templateId);
+  } catch {
+    return null;
+  }
+
+  let structureChanged = workout.exercises.length !== plan.exercises.length;
+  if (!structureChanged) {
+    const wSupersets = supersetSignature(workout.exercises);
+    const tSupersets = supersetSignature(plan.exercises);
+    for (let i = 0; i < plan.exercises.length; i++) {
+      const we = workout.exercises[i];
+      const te = plan.exercises[i];
+      if (
+        we.exerciseId !== te.exerciseId ||
+        wSupersets[i] !== tSupersets[i] ||
+        we.sets.length !== te.sets.length ||
+        we.sets.some((ws, j) => ws.type !== te.sets[j].type)
+      ) {
+        structureChanged = true;
+        break;
+      }
+    }
+  }
+
+  const byExercise = new Map<string, typeof workout.exercises>();
+  for (const we of workout.exercises) {
+    const list = byExercise.get(we.exerciseId);
+    if (list) list.push(we);
+    else byExercise.set(we.exerciseId, [we]);
+  }
+  const seen = new Map<string, number>();
+  let valuesChanged = false;
+  for (const te of plan.exercises) {
+    const idx = seen.get(te.exerciseId) ?? 0;
+    seen.set(te.exerciseId, idx + 1);
+    const we = byExercise.get(te.exerciseId)?.[idx];
+    if (!we) continue;
+    const aligned = alignTemplateSets(te.sets, we.sets);
+    for (let j = 0; j < te.sets.length; j++) {
+      const ts = te.sets[j];
+      const ws = aligned[j];
+      if (!ws) continue;
+      const wReps = ws.reps || ws.targetReps || 0;
+      if (
+        ws.weight !== ts.weight ||
+        (ws.unit ?? 'kg') !== (ts.unit ?? 'kg') ||
+        wReps !== ts.reps ||
+        (ws.targetRepsMax ?? null) !== (ts.targetRepsMax ?? null) ||
+        (ws.duration ?? null) !== (ts.duration ?? null) ||
+        (ws.distance ?? null) !== (ts.distance ?? null) ||
+        (ws.distance != null && (ws.distanceUnit ?? 'km') !== (ts.distanceUnit ?? 'km')) ||
+        (ws.rounds ?? null) !== (ts.rounds ?? null) ||
+        (ws.recovery ?? null) !== (ts.recovery ?? null)
+      ) {
+        valuesChanged = true;
+        break;
+      }
+    }
+    if (valuesChanged) break;
+  }
+
+  if (!structureChanged && !valuesChanged) return null;
+  return { templateId: plan.id, templateName: plan.name, structureChanged, valuesChanged };
+};
+
+export const updateTemplateFromWorkout = (db: Db, workoutId: string, mode: 'both' | 'values' = 'both'): void => {
+  if (mode !== 'both' && mode !== 'values') throw new Error(`Mode must be both or values: ${mode}`);
+  const workout = getWorkout(db, workoutId);
+  if (!workout.finishedAt) throw new Error('Finish the workout before updating its template');
+  if (!workout.templateId) throw new Error('Workout was not started from a template');
+  const plan = getTemplate(db, workout.templateId);
+
+  if (mode === 'both') {
+    const groups: Record<string, string> = {};
+    const exercises = workout.exercises.map((e) => ({
+      exerciseId: e.exerciseId,
+      superset: e.superset ? (groups[e.superset] ??= createId()) : null,
+      sets: e.sets.map(({ completed: _, targetReps, ...s }) => {
+        const reps = s.reps || (targetReps ?? 0);
+        const targetRepsMax = s.targetRepsMax != null && s.targetRepsMax >= reps ? s.targetRepsMax : null;
+        return {
+          ...s,
+          options: s.fields != null ? s.fields !== '' : s.options,
+          reps,
+          targetRepsMax,
+        };
+      }),
+    }));
+    updateTemplate(db, plan.id, plan.name, exercises, plan.folder);
+    return;
+  }
+
+  const byExercise = new Map<string, typeof workout.exercises>();
+  for (const we of workout.exercises) {
+    const list = byExercise.get(we.exerciseId);
+    if (list) list.push(we);
+    else byExercise.set(we.exerciseId, [we]);
+  }
+  const seen = new Map<string, number>();
+  const exercises = plan.exercises.map((te) => {
+    const idx = seen.get(te.exerciseId) ?? 0;
+    seen.set(te.exerciseId, idx + 1);
+    const we = byExercise.get(te.exerciseId)?.[idx];
+    if (!we) return { exerciseId: te.exerciseId, superset: te.superset, sets: te.sets };
+    const aligned = alignTemplateSets(te.sets, we.sets);
+    return {
+      exerciseId: te.exerciseId,
+      superset: te.superset,
+      sets: te.sets.map((ts, j) => {
+        const ws = aligned[j];
+        if (!ws) return ts;
+        const touched =
+          ws.completed ||
+          ws.repsEntered ||
+          ws.weight !== ts.weight ||
+          (ws.unit ?? 'kg') !== (ts.unit ?? 'kg') ||
+          (ws.targetRepsMax ?? null) !== (ts.targetRepsMax ?? null) ||
+          (ws.duration ?? null) !== (ts.duration ?? null) ||
+          (ws.distance ?? null) !== (ts.distance ?? null) ||
+          (ws.rounds ?? null) !== (ts.rounds ?? null) ||
+          (ws.recovery ?? null) !== (ts.recovery ?? null);
+        if (!touched) return ts;
+        const reps = ws.reps || ws.targetReps || ts.reps;
+        const targetRepsMax = ws.targetRepsMax != null && ws.targetRepsMax >= reps ? ws.targetRepsMax : null;
+        return {
+          ...ts,
+          weight: ws.weight,
+          unit: ws.unit,
+          reps,
+          targetRepsMax,
+          duration: ws.duration,
+          distance: ws.distance,
+          distanceUnit: ws.distanceUnit,
+          rounds: ws.rounds,
+          recovery: ws.recovery,
+        };
+      }),
+    };
+  });
+  updateTemplate(db, plan.id, plan.name, exercises, plan.folder);
 };
 
 export const startWorkout = (
@@ -236,19 +438,37 @@ export const startWorkout = (
       q.insertWorkoutExercise(db, workoutExerciseId, id, e.exerciseId, e.superset ? (groups[e.superset] ??= createId()) : null);
       if (lastRun && e.note) q.setNote(db, 'workout_exercise', workoutExerciseId, e.note);
       const matchAt = from || lastRun ? templateExercises.findIndex((t) => t.exerciseId === e.exerciseId) : -1;
-      const queues = new Map<q.SetType, number[]>();
-      if (matchAt >= 0) templateExercises.splice(matchAt, 1)[0].sets.forEach((t) => (queues.get(t.type) ?? queues.set(t.type, []).get(t.type)!).push(t.reps));
+      const queues = new Map<q.SetType, { reps: number; targetRepsMax: number | null }[]>();
+      if (matchAt >= 0)
+        templateExercises
+          .splice(matchAt, 1)[0]
+          .sets.forEach((t) =>
+            (queues.get(t.type) ?? queues.set(t.type, []).get(t.type)!).push({
+              reps: t.reps,
+              targetRepsMax: t.targetRepsMax ?? null,
+            }),
+          );
       e.sets.forEach((s) => {
         const planned = queues.get(s.type)?.shift();
         const targetReps =
           from || lastRun
             ? template
               ? planned !== undefined
-                ? planned || null
+                ? planned.reps || null
                 : s.targetReps || s.reps || null
-              : s.reps || s.targetReps || null
+              : s.targetRepsMax != null && s.targetReps != null
+                ? s.targetReps
+                : s.reps || s.targetReps || null
             : s.reps || null;
-        q.insertSet(db, createId(), workoutExerciseId, { ...copied(s), reps: 0, targetReps, completed: false });
+        const rawMax = from || lastRun ? (template && planned !== undefined ? planned.targetRepsMax : (s.targetRepsMax ?? null)) : (s.targetRepsMax ?? null);
+        const targetRepsMax = rawMax != null && (targetReps == null || rawMax >= targetReps) ? rawMax : null;
+        q.insertSet(db, createId(), workoutExerciseId, {
+          ...copied(s),
+          reps: 0,
+          targetReps,
+          targetRepsMax,
+          completed: false,
+        });
       });
     });
     return id;
@@ -271,8 +491,11 @@ export const addExercise = (db: Db, workoutId: string, exerciseId: string, after
 export const addSet = (db: Db, workoutExerciseId: string, set: Partial<SetFields> = {}) => {
   const id = createId();
   const last = q.lastSet(db, workoutExerciseId);
-  const { weight = 0, unit = weightUnit(db), reps = 0, repsEntered, targetReps, distanceUnit: lastDistanceUnit = distanceUnit(db), completed, type, ...others } = last ?? {};
-  q.insertSet(db, id, workoutExerciseId, entered(db, workoutExerciseId, checkSet({ ...others, type: 'normal', weight, unit, reps: 0, repsEntered: 'reps' in set, targetReps: reps || targetReps || null, distanceUnit: lastDistanceUnit, completed: false, ...set })));
+  const { weight = 0, unit = weightUnit(db), reps = 0, repsEntered, targetReps, targetRepsMax, distanceUnit: lastDistanceUnit = distanceUnit(db), completed, type, ...others } = last ?? {};
+  const inheritedTarget = targetRepsMax != null && targetReps != null ? targetReps : (reps || targetReps || null);
+  const effectiveTarget = 'targetReps' in set ? set.targetReps : inheritedTarget;
+  const nextTargetMax = targetRepsMax != null && (effectiveTarget == null || targetRepsMax >= effectiveTarget) ? targetRepsMax : null;
+  q.insertSet(db, id, workoutExerciseId, entered(db, workoutExerciseId, checkSet({ ...others, type: 'normal', weight, unit, reps: 0, repsEntered: 'reps' in set, targetReps: inheritedTarget, targetRepsMax: nextTargetMax, distanceUnit: lastDistanceUnit, completed: false, ...set })));
   return id;
 };
 
@@ -437,18 +660,33 @@ export const progress = (db: Db, exercise: string) => {
   return { sessions, ...best, maxes: best.estimate ? repMaxes(best.estimate.value) : [], ...holds(done[0]?.exercises[0].mode === 'duration' ? sessions : []), trend, trends: { weight: weightTrend(sessions), e1rm: trend, hold: holdTrend(sessions) } };
 };
 
-export const prSets = (db: Db, workout: ReturnType<typeof getWorkout>) => {
-  const weighOn = bodyWeightLookup(db);
-  const weigh = (source: string | null, date: string) => (source && bodyweight.has(source) ? (weighOn(date) ?? 0) : 0);
-  const names = [...new Set(workout.exercises.map((e) => e.name))];
+const toSessionSet = (r: ReturnType<typeof q.finishedWorkingSets>[number], bodyWeight: number) => {
+  const { workoutId: _, date: _d, startedAt: _sa, workoutName: _wn, exerciseId: _eid, exerciseName: _en, mode: _m, source: _src, ...set } = r;
+  return { ...set, bodyWeight };
+};
+
+const computePrSets = (db: Db, workout: ReturnType<typeof getWorkout>, weighOn?: (date: string) => number | null) => {
+  const exerciseIds = [...new Set(workout.exercises.filter((e) => e.mode === 'reps' || e.mode === 'duration').map((e) => e.exerciseId))];
+  if (!exerciseIds.length) return new Set<string>();
+  const hasBw = workout.exercises.some((e) => e.source && bodyweight.has(e.source));
+  const lookup = hasBw ? (weighOn ?? bodyWeightLookup(db)) : () => null;
+  const weigh = (source: string | null, date: string) => (source && bodyweight.has(source) ? (lookup(date) ?? 0) : 0);
+  const byExercise = new Map<string, ReturnType<typeof q.finishedWorkingSets>>();
+  for (const r of q.finishedWorkingSets(db, { exerciseIds, before: workout })) {
+    const list = byExercise.get(r.exerciseId);
+    if (list) list.push(r);
+    else byExercise.set(r.exerciseId, [r]);
+  }
   return new Set(
-    names.flatMap((name) => {
-      const own = workout.exercises.filter((e) => e.name === name);
-      const earlier = history(db, name, undefined, workout).flatMap((w) => w.exercises.flatMap((e) => e.sets.map((s) => ({ ...s, bodyWeight: weigh(e.source, w.date) }))));
+    exerciseIds.flatMap((exerciseId) => {
+      const own = workout.exercises.filter((e) => e.exerciseId === exerciseId);
+      const earlier = (byExercise.get(exerciseId) ?? []).map((r) => ({ ...r, bodyWeight: weigh(r.source, r.date) }));
       return personalBests(own[0].mode, earlier, own.flatMap((e) => e.sets.map((s) => ({ ...s, bodyWeight: weigh(e.source, workout.date) }))));
     }),
   );
 };
+
+export const prSets = (db: Db, workout: ReturnType<typeof getWorkout>) => computePrSets(db, workout);
 
 export const lifts = q.lifts;
 
@@ -457,19 +695,59 @@ export type RecordKind = (typeof recordKinds)[number];
 
 const modeKinds: Partial<Record<Mode, RecordKind[]>> = { reps: ['weight', 'e1rm'], duration: ['hold'] };
 
+type SessionSet = ReturnType<typeof toSessionSet>;
+type GroupedSession = { workoutId: string; date: string; startedAt: string; name: string; sets: SessionSet[] };
+
+const groupWorkingSessions = (rows: ReturnType<typeof q.finishedWorkingSets>, weighOn: (date: string) => number | null) => {
+  const byExercise = new Map<string, { id: string; name: string; mode: Mode; source: string | null; maxDate: string; sessions: Map<string, GroupedSession> }>();
+  for (const r of rows) {
+    let group = byExercise.get(r.exerciseId);
+    if (!group) {
+      group = { id: r.exerciseId, name: r.exerciseName, mode: r.mode, source: r.source, maxDate: r.date, sessions: new Map() };
+      byExercise.set(r.exerciseId, group);
+    }
+    let session = group.sessions.get(r.workoutId);
+    if (!session) {
+      session = { workoutId: r.workoutId, date: r.date, startedAt: r.startedAt, name: r.workoutName, sets: [] };
+      group.sessions.set(r.workoutId, session);
+    }
+    const bw = r.source && bodyweight.has(r.source) ? (weighOn(r.date) ?? 0) : 0;
+    session.sets.push(toSessionSet(r, bw));
+  }
+  return byExercise;
+};
+
 export const personalRecords = (db: Db, starredOnly = false) => {
   const starred = new Set(q.starredRecords(db));
-  return lifts(db)
+  if (starredOnly && !starred.size) return [];
+  const starredIds = starredOnly ? [...new Set([...starred].map((k) => k.split(' ')[0]))] : undefined;
+  const rows = q.finishedWorkingSets(db, starredIds ? { exerciseIds: starredIds } : undefined);
+  if (!rows.length) return [];
+  const relevant = rows.filter((r) => modeKinds[r.mode]?.some((kind) => !starredOnly || starred.has(`${r.exerciseId} ${kind}`)));
+  if (!relevant.length) return [];
+  const hasBw = relevant.some((r) => r.source && bodyweight.has(r.source));
+  const weighOn = hasBw ? bodyWeightLookup(db) : () => null;
+  const groups = [...groupWorkingSessions(relevant, weighOn).values()].sort(
+    (a, b) => (b.maxDate < a.maxDate ? -1 : b.maxDate > a.maxDate ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  );
+  return groups
     .flatMap((lift) => {
       const kinds = (modeKinds[lift.mode] ?? []).filter((kind) => !starredOnly || starred.has(`${lift.id} ${kind}`));
       if (!kinds.length) return [];
-      const p = progress(db, lift.name);
-      const hits = { weight: p.weight && { ...p.weight, value: p.weight.set.weight }, e1rm: p.estimate, hold: p.longest && { ...p.longest, value: p.longest.set.duration ?? 0 } };
+      const sessions = [...lift.sessions.values()];
+      const best = lift.mode === 'reps' ? records(sessions) : null;
+      const holdBest = lift.mode === 'duration' ? holds(sessions) : null;
+      const hits = {
+        weight: best?.weight && { ...best.weight, value: best.weight.set.weight },
+        e1rm: best?.estimate ?? null,
+        hold: holdBest?.longest && { ...holdBest.longest, value: holdBest.longest.set.duration ?? 0 },
+      };
       return kinds.flatMap((kind) => {
         const hit = hits[kind];
-        const trend = p.trends[kind];
+        if (!hit) return [];
+        const trend = kind === 'weight' ? weightTrend(sessions) : kind === 'e1rm' ? e1rmTrend(sessions) : holdTrend(sessions);
         const change = trend.length > 1 ? { since: trend[0].date, gain: Math.max(...trend.map((t) => t.value)) - trend[0].value } : null;
-        return hit ? [{ ...hit, exerciseId: lift.id, name: lift.name, kind, starred: starred.has(`${lift.id} ${kind}`), trend, change }] : [];
+        return [{ ...hit, exerciseId: lift.id, name: lift.name, kind, starred: starred.has(`${lift.id} ${kind}`), trend, change }];
       });
     })
     .sort((a, b) => Number(b.starred) - Number(a.starred) || b.date.localeCompare(a.date));
@@ -510,34 +788,71 @@ export const weeklyVolume = (db: Db, today: string) => {
   return sets.length ? weeks.map((w) => ({ date: w.date, value: volume(w.sets) })) : [];
 };
 
+export const workoutLiveTotals = (db: Db, workout: ReturnType<typeof getWorkout>) => {
+  const hasBw = workout.exercises.some((e) => e.source && bodyweight.has(e.source));
+  const weighOn = hasBw ? bodyWeightLookup(db) : () => null;
+  const bodyWeight = weighOn(workout.date) ?? 0;
+  return {
+    minutes: Math.round((Date.parse(workout.finishedAt ?? workout.startedAt) - Date.parse(workout.startedAt)) / 60000),
+    sets: workout.exercises.flatMap((e) => e.sets.filter(isWorkingSet)).length,
+    volume: volume(
+      workout.exercises
+        .filter((e) => e.mode === 'reps')
+        .flatMap((e) => (e.source && bodyweight.has(e.source) ? e.sets.map((s) => ({ ...s, bodyWeight })) : e.sets)),
+    ),
+    records: computePrSets(db, workout, weighOn).size,
+    muscles: muscleSets(workout.exercises.flatMap((e) => e.mapping.flatMap((m) => e.sets.map((s) => ({ ...m, type: s.type, completed: s.completed, exercise: e.name }))))),
+  };
+};
+
 export const workoutSummary = (db: Db, workoutId: string) => {
   const workout = getWorkout(db, workoutId);
-  const bodyWeight = bodyWeightLookup(db)(workout.date) ?? 0;
-  const done = new Map<string, ReturnType<typeof progress>>();
+  const hasBw = workout.exercises.some((e) => e.source && bodyweight.has(e.source));
+  const weighOn = hasBw ? bodyWeightLookup(db) : () => null;
+  const bodyWeight = weighOn(workout.date) ?? 0;
+  const trackedIds = [...new Set(workout.exercises.filter((e) => e.mode === 'reps' || e.mode === 'duration').map((e) => e.exerciseId))];
+  const grouped = groupWorkingSessions(trackedIds.length ? q.finishedWorkingSets(db, { exerciseIds: trackedIds }) : [], weighOn);
+  const hitCache = new Map<string, { sessions: GroupedSession[]; hitIds: Set<string> }>();
+  const exerciseHistory = (exerciseId: string, mode: Mode) => {
+    const cached = hitCache.get(exerciseId);
+    if (cached) return cached;
+    const sessions = [...(grouped.get(exerciseId)?.sessions.values() ?? [])];
+    const r = mode === 'reps' ? records(sessions) : null;
+    const h = mode === 'duration' ? holds(sessions) : null;
+    const hits = r ? [r.weight, r.estimate, ...r.reps] : h ? [h.longest, ...h.holds] : [];
+    const entry = { sessions, hitIds: new Set(hits.flatMap((x) => (x ? [x.set.id] : []))) };
+    hitCache.set(exerciseId, entry);
+    return entry;
+  };
   const exercises = workout.exercises.map((e) => {
-    const p = done.get(e.name) ?? done.set(e.name, progress(db, e.name)).get(e.name)!;
     const sets = e.sets.map((s) => ({ ...s, bodyWeight: e.source && bodyweight.has(e.source) ? bodyWeight : 0 }));
-    const hits = e.mode === 'reps' ? [p.weight, p.estimate, ...p.reps] : e.mode === 'duration' ? [p.longest, ...p.holds] : [];
-    const ids = new Set(e.sets.map((s) => s.id));
-    const marked = [...new Set(hits.flatMap((h) => (h && ids.has(h.set.id) ? [h.set.id] : [])))];
-    const one = (sets: typeof p.sessions[number]['sets']) => [{ workoutId: workout.id, date: workout.date, sets }];
-    const best = (sets: typeof p.sessions[number]['sets']) => {
-      const hit = e.mode === 'reps' ? records(one(sets)).estimate : null;
-      const hold = e.mode === 'duration' ? holds(one(sets)).longest : null;
+    const one = (list: SessionSet[]) => [{ workoutId: workout.id, date: workout.date, sets: list }];
+    const best = (list: SessionSet[]) => {
+      const hit = e.mode === 'reps' ? records(one(list)).estimate : null;
+      const hold = e.mode === 'duration' ? holds(one(list)).longest : null;
       return hit ? { set: hit.set, value: hit.value } : hold && { set: hold.set, value: hold.set.duration ?? 0 };
     };
-    const at = p.sessions.findIndex((s) => s.workoutId === workout.id);
-    const trend = e.mode === 'reps' || e.mode === 'duration'
-      ? p.sessions
-          .slice(Math.max(at, 0))
-          .flatMap((s) => {
-            const top = best(s.sets);
-            if (!top) return [];
-            return [{ date: s.date, value: e.mode === 'reps' ? convert(top.value, top.set.unit ?? 'kg', 'kg') : top.value }];
-          })
-          .slice(0, 8)
-          .reverse()
-      : [];
+    let marked: string[] = [];
+    let trend: { date: string; value: number }[] = [];
+    if (e.mode === 'reps' || e.mode === 'duration') {
+      const { sessions, hitIds } = exerciseHistory(e.exerciseId, e.mode);
+      marked = e.sets.filter((s) => hitIds.has(s.id)).map((s) => s.id);
+      const at = sessions.findIndex((s) => s.workoutId === workout.id);
+      const upTo =
+        at >= 0
+          ? sessions.slice(at)
+          : workout.finishedAt
+            ? sessions.filter((s) => s.date < workout.date || (s.date === workout.date && s.startedAt <= workout.startedAt))
+            : sessions;
+      trend = upTo
+        .flatMap((s) => {
+          const top = best(s.sets);
+          if (!top) return [];
+          return [{ date: s.date, value: e.mode === 'reps' ? convert(top.value, top.set.unit ?? 'kg', 'kg') : top.value }];
+        })
+        .slice(0, 8)
+        .reverse();
+    }
     const working = sets.filter(isWorkingSet);
     const own = best(sets);
     const top = own?.set ?? (e.mode === 'reps' ? working.reduce<(typeof working)[number] | null>((a, s) => (s.reps > (a?.reps ?? 0) ? s : a), null) : null);

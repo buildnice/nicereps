@@ -4,6 +4,7 @@ import type { Icon as Phosphor } from 'phosphor-react-native';
 import Animated, { FadeInUp, FadeOutUp, LayoutAnimationConfig, ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import type { DistanceUnit, Mode, SetFields, WeightUnit } from '@/data/queries';
+import type { IntensityScale } from '@/domain/calculators';
 import { convert } from '@/domain/rules';
 import { readSetting, writeSetting } from '@/platform/db';
 
@@ -96,6 +97,10 @@ type Prototype = {
   setScheme: (scheme: Scheme) => void;
   units: Units;
   setUnit: <K extends keyof Units>(kind: K, unit: Units[K]) => void;
+  intensityScale: IntensityScale;
+  setIntensityScale: (scale: IntensityScale) => void;
+  weeklyGoal: number;
+  setWeeklyGoal: (goal: number) => void;
   reset: () => void;
 };
 
@@ -114,7 +119,17 @@ export function PrototypeProvider({ children, reset }: { children: ReactNode; re
     writeSetting(`${kind}Unit`, unit);
     setUnits({ ...units, [kind]: unit });
   };
-  return <PrototypeContext value={{ scheme, setScheme, units, setUnit, reset }}>{children}</PrototypeContext>;
+  const [intensityScale, setStoredScale] = useState<IntensityScale>(() => (readSetting('intensityScale') ?? 'rpe') as IntensityScale);
+  const setIntensityScale = (next: IntensityScale) => {
+    writeSetting('intensityScale', next);
+    setStoredScale(next);
+  };
+  const [weeklyGoal, setStoredGoal] = useState(() => Number(readSetting('weeklyGoal') ?? 3));
+  const setWeeklyGoal = (next: number) => {
+    writeSetting('weeklyGoal', String(next));
+    setStoredGoal(next);
+  };
+  return <PrototypeContext value={{ scheme, setScheme, units, setUnit, intensityScale, setIntensityScale, weeklyGoal, setWeeklyGoal, reset }}>{children}</PrototypeContext>;
 }
 
 export function usePrototype() {

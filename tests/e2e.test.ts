@@ -393,7 +393,7 @@ test('export writes every table and the photo files, refuses to overwrite, and e
   sqlite.close();
 
   const out = cli('export', join(dir, 'out.zip'), '--photos', photos);
-  assert.match(out, /^setting  0\nexercise  \d+\n[\s\S]*\nworkout_set  \d+\n[\s\S]*\nmeasurement  1\nphoto  2\nstarred_record  0\nphoto files  1\nmissing photo  lost\.jpg$/);
+  assert.match(out, /^setting  0\nexercise  \d+\n[\s\S]*\nmeasurement  1\nphoto  2\nstarred_record  0\ntemplate_set  \d+\nworkout_set  \d+\nphoto files  1\nmissing photo  lost\.jpg$/);
   const files = unzipSync(readFileSync(join(dir, 'out.zip')));
   assert.equal(strFromU8(files['photos/front.jpg']), 'jpeg bytes');
   assert.equal(JSON.parse(strFromU8(files['manifest.json'])).tables.workout, Number(/^workout  (\d+)$/m.exec(out)![1]));

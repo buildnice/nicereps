@@ -4,11 +4,16 @@ import { parseArgs } from 'node:util';
 
 import type { Mapping, Mode, SetFields, SetType } from '../src/data/queries.ts';
 import { exerciseId, templateId } from '../src/data/queries.ts';
+import * as analytics from '../src/domain/analytics.ts';
+import * as calc from '../src/domain/calculators.ts';
 import { convert, localDate, pace, wholeIn } from '../src/domain/rules.ts';
+import * as library from '../src/domain/library.ts';
 import * as measures from '../src/domain/measurements.ts';
 import { loadPlates } from '../src/domain/plates.ts';
 import * as health from '../src/domain/health.ts';
 import * as data from '../src/domain/portability.ts';
+import * as starters from '../src/domain/starters.ts';
+import * as warmups from '../src/domain/warmups.ts';
 import * as ops from '../src/domain/workouts.ts';
 import { openDb, readDb } from './db.ts';
 import { seed } from './fixtures.ts';
@@ -23,7 +28,7 @@ const usage = `Usage: nicereps <db-file> <command> [args]
                                         start fresh, from a template (or its last session with --last), or from an earlier workout
   active                                show unfinished workouts
   add <workout> <exercise>              add an exercise to a workout
-  set <workout-exercise> [weight] [reps] [normal|warm-up|drop] [FIELDS]
+  set <workout-exercise> [weight] [reps] [normal|warm-up|drop|failure] [FIELDS]
                                         omitted values copy the previous set or last session
   plates <weight> [exercise]            plates per side on the bar
   bar <exercise> [weight]               set the exercise's own bar weight in the weight unit; omit it to use the Settings bar
@@ -59,12 +64,18 @@ const usage = `Usage: nicereps <db-file> <command> [args]
   setting <key> [value]                 weightUnit kg|lb, lengthUnit cm|in, distanceUnit km|mi,
                                         kgBar 20|15|10, lbBar 45|35|25|15, kgPlates and lbPlates as comma lists,
                                         homeOrder and homeHidden as comma lists of heatmap, muscles, stats,
-                                        recent, templates, measurements
+                                        recent, templates, measurements, intensityScale rpe|rir,
+                                        weeklyGoal 1..7, autoSkipDropRest 0|1, warmupScheme quick|standard|heavy
   templates                             list templates
   template <template>                   show a template's plan
   new-template <name>
+  duplicate-template <template> [new-name]
+                                        copy a template including its folder, exercises, supersets and sets
+  template-folder <template> [folder]   set a template's folder, or omit to clear it
   save-template <workout> [name] [--keep weight,reps]
                                         save a finished workout as a template, keeping the listed values (default both)
+  update-template <workout> [both|values]
+                                        update the workout's source template (structure & values, or values only)
   rename-template <template> <name>
   delete-template <template>            workouts started from it are kept; its planned days are cleared
   template-add <template> <exercise> [FIELDS]
@@ -103,7 +114,25 @@ const usage = `Usage: nicereps <db-file> <command> [args]
                                         --mark records them as done
   health-read <samples.json> [--tz TZ]  add store body weights ([{"id", "at", "kg"}]) to dates with none;
                                         each sample is read once and never written back
-FIELDS: --weight N (in the weightUnit setting) --reps N --target-reps N --type T --duration S --distance N (in the distanceUnit setting) --rounds N --recovery S
+  warmups <weight> [exercise] [quick|standard|heavy] [--apply-to WORKOUT_EXERCISE]
+                                        preview or insert plate-aware warm-up sets
+  1rm <weight> <reps> [epley|brzycki|lombardi] [--rpe N]
+                                        estimate 1RM and percentage table
+  consistency [YYYY-MM-DD]              weekly streaks, totals and average session length
+  muscle-analysis [week|month|all] [YYYY-MM-DD]
+                                        muscle totals, deltas, freshness and push/pull balance
+  readiness [YYYY-MM-DD]                check-in averages and high/low readiness volume
+  search-workouts [query]               search finished workouts by name, note or exercise
+  workout-text <workout>                formatted plain-text workout summary
+  starter-packs                         list bundled offline starter program packs
+  install-pack <pack-id>                install a bundled starter pack as editable templates
+  library [query] [--muscle M] [--equipment E] [--scope all|recent|custom]
+                                        ranked exercise search with muscle and equipment filters
+  exercise-rest <exercise> <seconds>    set an exercise's default rest duration
+  edit-exercise <exercise> [--name N] [--equipment E] [--rest S]
+                                        edit a custom exercise's metadata
+  delete-exercise <exercise>            delete an unused custom exercise
+FIELDS: --weight N (in the weightUnit setting) --reps N --target-reps N --target-reps-max N --type T --duration S --distance N (in the distanceUnit setting) --rounds N --recovery S
         --rest S --target-rpe N --rpe N --comment TEXT --options true|false --fields targetRpe,rpe,rest,comment,plates --done true|false
         ('' clears an optional field)`;
 
@@ -111,7 +140,7 @@ const parsed = parseArgs({
   allowPositionals: true,
   options: {
     ...Object.fromEntries(
-      ['at', 'tz', 'from', 'equipment', 'date', 'photos', 'apply', 'keep', 'weight', 'reps', 'target-reps', 'type', 'done', 'duration', 'distance', 'rounds', 'recovery', 'rest', 'target-rpe', 'rpe', 'comment', 'options', 'fields'].map((o) => [
+      ['at', 'tz', 'from', 'equipment', 'date', 'photos', 'apply', 'apply-to', 'muscle', 'scope', 'name', 'keep', 'weight', 'reps', 'target-reps', 'target-reps-max', 'type', 'done', 'duration', 'distance', 'rounds', 'recovery', 'rest', 'target-rpe', 'rpe', 'comment', 'options', 'fields'].map((o) => [
       o,
       { type: 'string' as const },
     ]),
@@ -159,7 +188,10 @@ const required: Record<string, number> = {
   setting: 1,
   template: 1,
   'new-template': 1,
+  'duplicate-template': 1,
+  'template-folder': 1,
   'save-template': 1,
+  'update-template': 1,
   'rename-template': 2,
   'delete-template': 1,
   'template-add': 2,
@@ -176,6 +208,13 @@ const required: Record<string, number> = {
   star: 2,
   export: 1,
   import: 1,
+  warmups: 1,
+  '1rm': 2,
+  'workout-text': 1,
+  'install-pack': 1,
+  'exercise-rest': 2,
+  'edit-exercise': 1,
+  'delete-exercise': 1,
 };
 const muscles = (list = '') => list.split(',').filter((m) => m.trim());
 const num = (value: string) => {
@@ -190,12 +229,13 @@ const mapping = (primary?: string, secondary?: string) =>
   [...muscles(primary).map((muscle) => ({ muscle, role: 'primary' })), ...muscles(secondary).map((muscle) => ({ muscle, role: 'secondary' }))] as Mapping;
 const flag = <T>(name: string, parse: (v: string) => T, clearable = true) => {
   const v = values[name] as string | undefined;
-  return v === undefined ? {} : { [name.replace(/-(\w)/, (_, c: string) => c.toUpperCase())]: clearable && v === '' ? null : parse(v) };
+  return v === undefined ? {} : { [name.replace(/-(\w)/g, (_, c: string) => c.toUpperCase())]: clearable && v === '' ? null : parse(v) };
 };
 const fields = (db: ReturnType<typeof openDb>): Partial<SetFields> => ({
   ...(values.weight !== undefined && { weight: num(values.weight), unit: ops.weightUnit(db) }),
   ...flag('reps', num, false),
   ...flag('target-reps', num),
+  ...flag('target-reps-max', num),
   ...flag('type', (v) => v as SetType, false),
   ...(values.done !== undefined && { completed: bool(values.done as string) }),
   ...flag('duration', num),
@@ -230,9 +270,16 @@ const measure = (mode: Mode, s: SetFields) => {
       return 'complete';
   }
 };
-const extras = (s: SetFields) =>
+const targetLabel = (s: SetFields, template = false) => {
+  if (template) return s.targetRepsMax != null ? `target ${s.reps}-${s.targetRepsMax} reps` : null;
+  if (s.targetReps != null && s.targetRepsMax != null) return `target ${s.targetReps}-${s.targetRepsMax} reps`;
+  if (s.targetRepsMax != null) return `target ${s.reps}-${s.targetRepsMax} reps`;
+  if (s.targetReps != null && s.reps !== s.targetReps) return `target ${s.targetReps} reps`;
+  return null;
+};
+const extras = (s: SetFields, template = false) =>
   [
-    s.targetReps != null && s.reps !== s.targetReps && `target ${s.targetReps} reps`,
+    targetLabel(s, template),
     s.targetRpe != null && `target RPE ${s.targetRpe}`,
     s.rpe != null && `RPE ${s.rpe}`,
     s.rest != null && `rest ${s.rest}s`,
@@ -255,11 +302,11 @@ const showWorkout = (w: ReturnType<typeof ops.getWorkout>, suggest?: (exercise: 
 };
 
 const showTemplate = (t: ReturnType<typeof ops.getTemplate>) => {
-  console.log(`${t.id}  ${t.name}`);
+  console.log(`${t.id}  ${t.name}${t.folder ? `  [${t.folder}]` : ''}`);
   t.exercises.forEach((e, i) => {
     console.log(`  ${i + 1}  ${e.name}  ${e.mode}${e.superset ? `  superset ${e.superset.slice(0, 6)}` : ''}`);
     if (e.exerciseNote) console.log(`     note: ${e.exerciseNote}`);
-    e.sets.forEach((s, j) => console.log(`     ${j + 1}  ${s.type.padEnd(7)} ${measure(e.mode, { ...s, completed: false })}${extras({ ...s, completed: false })}`));
+    e.sets.forEach((s, j) => console.log(`     ${j + 1}  ${s.type.padEnd(7)} ${measure(e.mode, { ...s, completed: false })}${extras({ ...s, completed: false }, true)}`));
   });
 };
 const item = <T>(list: T[], position: string) => {
@@ -502,7 +549,7 @@ try {
       console.log(ops.getSetting(db, args[0]) ?? '');
       break;
     case 'templates':
-      ops.listTemplates(db).forEach((t) => console.log(`${t.id}  ${t.name}  ${t.count} exercises`));
+      ops.listTemplates(db).forEach((t) => console.log(`${t.id}  ${t.name}${t.folder ? `  [${t.folder}]` : ''}  ${t.count} exercises`));
       break;
     case 'template':
       showTemplate(ops.getTemplate(db, templateId(db, args[0])));
@@ -510,11 +557,28 @@ try {
     case 'new-template':
       console.log(ops.createTemplate(db, args[0], []));
       break;
+    case 'duplicate-template':
+      console.log(ops.duplicateTemplate(db, templateId(db, args[0]), args[1]));
+      break;
+    case 'template-folder': {
+      const plan = ops.getTemplate(db, templateId(db, args[0]));
+      const folder = args.length > 1 ? args.slice(1).join(' ').trim() || null : null;
+      ops.updateTemplate(db, plan.id, plan.name, plan.exercises, folder);
+      showTemplate(ops.getTemplate(db, plan.id));
+      break;
+    }
     case 'save-template': {
       const keep = ((values.keep as string | undefined) ?? 'weight,reps').split(',').filter(Boolean);
       const bad = keep.find((k) => k !== 'weight' && k !== 'reps');
       if (bad) throw new Error(`Expected weight or reps: ${bad}`);
       console.log(ops.templateFromWorkout(db, args[0], args[1], { weight: keep.includes('weight'), reps: keep.includes('reps') }));
+      break;
+    }
+    case 'update-template': {
+      const mode = (args[1] ?? 'both') as 'both' | 'values';
+      const workout = ops.getWorkout(db, args[0]);
+      ops.updateTemplateFromWorkout(db, args[0], mode);
+      if (workout.templateId) showTemplate(ops.getTemplate(db, workout.templateId));
       break;
     }
     case 'rename-template':
@@ -690,6 +754,118 @@ try {
       console.log(`added  ${health.readWeights(db, samples, values.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone)}`);
       break;
     }
+    case 'warmups': {
+      const unit = ops.weightUnit(db);
+      const working = num(args[0]);
+      const hasTwo = args[1] !== undefined && args[2] !== undefined;
+      const maybeScheme = !hasTwo && args[1] && args[1] in warmups.warmupSchemes ? (args[1] as warmups.WarmupScheme) : undefined;
+      const exName = maybeScheme ? undefined : args[1];
+      const rawScheme = maybeScheme ?? args[2] ?? ((ops.getSetting(db, 'warmupScheme') as warmups.WarmupScheme | undefined) ?? 'standard');
+      if (!(rawScheme in warmups.warmupSchemes))
+        throw new Error(`Warm-up scheme must be one of: ${Object.keys(warmups.warmupSchemes).join(', ')}`);
+      const scheme = rawScheme as warmups.WarmupScheme;
+      const ex = exName ? ops.listExercises(db).find((e) => e.name === exName) : undefined;
+      if (exName && !ex) throw new Error(`Not found: ${exName}`);
+      const kit = ex ? ops.exerciseKit(db, unit, ex) : ops.kit(db, unit);
+      const plan = warmups.generateWarmups(working, unit, { kit, scheme });
+      if (values['apply-to']) {
+        if (!plan.length) throw new Error('No warm-up sets generated for this working weight');
+        const ids = warmups.applyWarmups(db, values['apply-to'], plan);
+        console.log(`applied  ${ids.length} warm-ups`);
+      }
+      for (const s of plan)
+        console.log(`${s.weight} ${s.unit} × ${s.reps}  (${s.pct}%)${s.plates ? `  ${s.plates.length ? `per side ${s.plates.join(' · ')}` : 'bar only'}` : ''}`);
+      break;
+    }
+    case '1rm': {
+      const unit = ops.weightUnit(db);
+      const weight = num(args[0]);
+      const reps = num(args[1]);
+      const validFormulas: readonly calc.Formula[] = ['epley', 'brzycki', 'lombardi'];
+      const rawFormula = args[2] ?? 'epley';
+      if (!validFormulas.includes(rawFormula as calc.Formula))
+        throw new Error(`Formula must be one of: ${validFormulas.join(', ')}`);
+      const formula = rawFormula as calc.Formula;
+      const rpe = values.rpe !== undefined ? num(values.rpe) : undefined;
+      const est = calc.estimate1rm(weight, reps, { formula, rpe });
+      console.log(`1RM (${formula})  ${est.toFixed(1)} ${unit}`);
+      for (const row of calc.percentTable(est, ops.kit(db, unit)))
+        console.log(`  ${String(row.pct).padStart(3)}%  ${row.weight} ${unit}  (~${row.reps} reps)${row.plates?.length ? `  per side ${row.plates.join(' · ')}` : ''}`);
+      break;
+    }
+    case 'consistency': {
+      const day = args[0] ?? localDate(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const c = analytics.consistency(db, day, ops.weeklyGoal(db));
+      console.log(`streak ${c.currentStreak}w (best ${c.longestStreak}w)  goal ${c.weeklyGoal}/wk  this week ${c.workoutsThisWeek}  30d ${c.workoutsMonth}  all ${c.workoutsAll}  avg ${c.avgMinutes} min  ${c.avgPerWeek}/wk`);
+      break;
+    }
+    case 'muscle-analysis': {
+      const range = (args[0] ?? 'week') as 'week' | 'month' | 'all';
+      const day = args[1] ?? localDate(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const a = analytics.muscleAnalysis(db, day, range);
+      console.log(`${a.from} to ${a.to} (${a.range})`);
+      for (const b of a.balances)
+        console.log(`  balance  ${b.label}  ${b.leftLabel} ${b.leftSets} : ${b.rightLabel} ${b.rightSets}${b.ratio != null ? ` (${b.ratio}:1)` : ''}`);
+      for (const m of a.muscles)
+        console.log(`  ${m.muscle.padEnd(14)} ${m.sets} (${m.delta >= 0 ? `+${m.delta}` : m.delta})  ${m.status}${m.daysSince != null ? ` (${m.daysSince}d)` : ''}`);
+      break;
+    }
+    case 'readiness': {
+      const day = args[0] ?? localDate(new Date(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const r = analytics.readinessSummary(db, day);
+      const unit = ops.weightUnit(db);
+      const parts = [`check-ins ${r.count}`, `sleep ${r.avgSleep ?? '-'}`, `feeling ${r.avgFeel ?? '-'}`, `energy ${r.avgEnergy ?? '-'}`];
+      if (r.highReadinessAvgVolume != null) parts.push(`high-readiness avg ${wholeIn(r.highReadinessAvgVolume, unit)} ${unit}`);
+      if (r.lowReadinessAvgVolume != null) parts.push(`low-readiness avg ${wholeIn(r.lowReadinessAvgVolume, unit)} ${unit}`);
+      console.log(parts.join('  '));
+      break;
+    }
+    case 'search-workouts': {
+      for (const w of analytics.searchWorkouts(db, { query: args.join(' ') }))
+        console.log(`${w.id}  ${w.date}  ${w.name}  ${w.workingSets} sets  ${Math.round(w.volume)} kg`);
+      break;
+    }
+    case 'workout-text':
+      console.log(analytics.formatWorkoutText(db, args[0], { weightUnit: ops.weightUnit(db), distanceUnit: ops.distanceUnit(db), intensityScale: ops.intensityScale(db) }));
+      break;
+    case 'starter-packs':
+      for (const p of starters.starterPacks)
+        console.log(`${p.id.padEnd(14)} ${p.name}  (${p.daysPerWeek}d/wk, ${p.templates.length} templates)  ${p.summary}`);
+      break;
+    case 'install-pack': {
+      const installed = starters.installStarterPack(db, args[0]);
+      installed.names.forEach((n, i) => console.log(`${installed.templateIds[i]}  ${n}`));
+      break;
+    }
+    case 'library': {
+      const validScopes = ['all', 'recent', 'custom'] as const;
+      const rawScope = values.scope ?? 'all';
+      if (!(validScopes as readonly string[]).includes(rawScope))
+        throw new Error(`Scope must be one of: ${validScopes.join(', ')}`);
+      const items = library.searchLibrary(db, {
+        query: args.join(' '),
+        muscle: values.muscle ?? null,
+        equipment: (values.equipment as library.EquipmentGroup | undefined) ?? null,
+        scope: rawScope as 'all' | 'recent' | 'custom',
+        limit: 50,
+      });
+      for (const e of items)
+        console.log(`${e.id}  ${e.name}  ${e.mode}  ${e.equipmentGroup}  rest ${e.rest}s${e.uses ? `  used ${e.uses}×` : ''}${e.source ? '' : '  custom'}`);
+      break;
+    }
+    case 'exercise-rest':
+      library.setExerciseRest(db, exerciseId(db, args[0]), num(args[1]));
+      break;
+    case 'edit-exercise':
+      library.updateCustomExercise(db, exerciseId(db, args[0]), {
+        ...(values.name !== undefined && { name: values.name }),
+        ...(values.equipment !== undefined && { equipment: values.equipment }),
+        ...(values.rest !== undefined && { rest: num(values.rest) }),
+      });
+      break;
+    case 'delete-exercise':
+      library.deleteCustomExercise(db, exerciseId(db, args[0]));
+      break;
     default:
       console.error(usage);
       process.exit(2);

@@ -10,7 +10,7 @@ import { strToU8, zipSync } from 'fflate';
 import { openDb, readDb } from '../cli/db.ts';
 import { matchExercises } from '../src/domain/apps.ts';
 import { applyImport, applyImportSteps, parseCsv, previewImport, readImport, readImportSteps } from '../src/domain/portability.ts';
-import { createExercise, setSetting } from '../src/domain/workouts.ts';
+import { createExercise, renameWorkout, setSetting } from '../src/domain/workouts.ts';
 
 const header = '"Workout #";"Date";"Workout Name";"Duration (sec)";"Exercise Name";"Set Order";"Weight (kg)";"Reps";"RPE";"Distance (meters)";"Seconds";"Notes";"Workout Notes"';
 const strong = (lines: string[], head = header) => strToU8([head, ...lines].join('\n') + '\n');
@@ -69,7 +69,7 @@ test('a Strong workout CSV imports with its exercises matched or created, in the
       ['warm-up', 40, 'kg', 10, null, null, null, null, 'km'],
       ['normal', 80, 'kg', 5, 8, 'paused', null, null, 'km'],
       ['drop', 60, 'kg', 8, null, null, null, null, 'km'],
-      ['normal', 100, 'kg', 3, null, null, null, null, 'km'],
+      ['failure', 100, 'kg', 3, null, null, null, null, 'km'],
       ['normal', 0, 'kg', 0, null, null, 480, 2, 'km'],
     ],
   );
@@ -179,7 +179,7 @@ test('a Hevy workout CSV imports set types, supersets, notes and modes, once', (
     db.all('SELECT type, weight, unit, reps, rpe, duration, distance, distance_unit FROM workout_set ORDER BY rowid').map((r) => Object.values(r)),
     [
       ['warm-up', 30, 'kg', 12, null, null, null, 'km'],
-      ['normal', 60, 'kg', 8, 9, null, null, 'km'],
+      ['failure', 60, 'kg', 8, 9, null, null, 'km'],
       ['drop', 45, 'kg', 10, null, null, null, 'km'],
       ['normal', 100, 'kg', 5, 8.5, null, null, 'km'],
       ['normal', 0, 'kg', 0, null, 60, null, 'km'],
@@ -419,7 +419,7 @@ test('a StrengthLog CSV imports sets, supersets, bodyweight loads and holds in t
     db.all('SELECT type, weight, unit, reps, duration, comment, completed FROM workout_set ORDER BY rowid').map((r) => Object.values(r)),
     [
       ['warm-up', 60, 'kg', 8, null, null, 1],
-      ['normal', 100, 'kg', 5, null, 'P5', 1],
+      ['failure', 100, 'kg', 5, null, 'P5', 1],
       ['normal', 40, 'kg', 12, null, null, 1],
       ['normal', 35, 'kg', 10, null, null, 1],
       ['normal', 40, 'kg', 0, null, null, 0],
@@ -448,4 +448,97 @@ test('a StrengthLog export reads weights in the Settings unit, and a bad row is 
   assert.deepEqual(odd.errors, ['This StrengthLog export is missing the columns extraWeight']);
   const bad = readImport(db, [strengthLog([`Legs,2026-03-02,${t0},Leg Press,giant,heavy,,,,,10,,1:30,maybe,false,false,,,,,,,`, 'Legs,1e20,1e20,Leg Press,,60,,,,,10,,,false,false,false,,,,,,,'])], 'UTC');
   assert.deepEqual(bad.errors, ['StrengthLog line 2: start must be epoch milliseconds; end must be epoch milliseconds after start; unknown specialset giant; time must be HH:MM:SS; warmup must be true or false; start must be a non-negative number; weight must be a non-negative number', 'StrengthLog line 3: start must be epoch milliseconds; end must be epoch milliseconds after start']);
+});
+
+const fitbodHeader = 'Date,Exercise,Reps,Weight(kg),Duration(s),Distance(m),Incline,Resistance,isWarmup,Note,multiplier';
+const fitbod = (lines: string[], head = fitbodHeader) => strToU8([head, ...lines].join('\r\n') + '\r\n');
+
+test('a Fitbod metric CSV imports warm-ups, weights, duration, distance and notes, groups by timestamp, and imports once', () => {
+  const db = openDb(':memory:');
+  const csv = fitbod([
+    '2026-03-02 14:00:00 +0000,Bench Press,10,40.0,0.0,0.0,0.0,0.0,true,easy warmup,1.0',
+    '2026-03-02 14:00:00 +0000,Bench Press,5,82.5,0.0,0.0,0.0,0.0,false,"paused, strong",1.0',
+    '2026-03-02 14:00:00 +0000,Dumbbell Bicep Curl,12,15.0,0.0,0.0,0.0,0.0,false,,2.0',
+    '2026-03-02 14:00:00 +0000,Plank,0,0.0,60.0,0.0,0.0,0.0,false,steady,1.0',
+    '2026-03-02 14:00:00 +0000,Outdoor Jog,0,0.0,1500,5000,0.0,0.0,false,,1.0',
+    '2026-03-04T08:00:00Z,Barbell Squat,5,100,0,0,0,0,false,,1.0',
+    '2026-03-05 07:30:00,Barbell Squat,5,102.5,0,0,0,0,false,,1.0',
+  ]);
+  const imp = readImport(db, [csv], 'Australia/Sydney');
+  assert.deepEqual(imp.errors, []);
+  assert.equal(imp.app, 'fitbod');
+  assert.deepEqual(previewImport(db, imp).unmatched, ['Outdoor Jog']);
+  assert.equal(count(db, 'SELECT COUNT(*) n FROM workout'), 0);
+
+  const applied = applyImport(db, imp, 'skip', {}, { 'Outdoor Jog': 'new' });
+  assert.equal(applied.counts.workout.new, 3);
+  assert.equal(applied.counts.workout_set.new, 7);
+  assert.deepEqual(
+    db.all('SELECT name, date, time_zone, started_at, finished_at FROM workout ORDER BY started_at').map((r) => Object.values(r)),
+    [
+      ['Fitbod Workout', '2026-03-03', 'Australia/Sydney', '2026-03-02T14:00:00.000Z', '2026-03-02T14:00:00.000Z'],
+      ['Fitbod Workout', '2026-03-04', 'Australia/Sydney', '2026-03-04T08:00:00.000Z', '2026-03-04T08:00:00.000Z'],
+      ['Fitbod Workout', '2026-03-05', 'Australia/Sydney', '2026-03-04T20:30:00.000Z', '2026-03-04T20:30:00.000Z'],
+    ],
+  );
+  assert.deepEqual(
+    db.all('SELECT e.name, s.type, s.weight, s.unit, s.reps, s.duration, s.distance, s.distance_unit, s.comment FROM workout_set s JOIN workout_exercise x ON x.id = s.workout_exercise_id JOIN exercise e ON e.id = x.exercise_id ORDER BY s.rowid').map((r) => Object.values(r)),
+    [
+      ['Barbell Bench Press - Medium Grip', 'warm-up', 40, 'kg', 10, null, null, 'km', 'easy warmup'],
+      ['Barbell Bench Press - Medium Grip', 'normal', 82.5, 'kg', 5, null, null, 'km', 'paused, strong'],
+      ['Dumbbell Bicep Curl', 'normal', 15, 'kg', 12, null, null, 'km', null],
+      ['Plank', 'normal', 0, 'kg', 0, 60, null, 'km', 'steady'],
+      ['Outdoor Jog', 'normal', 0, 'kg', 0, 1500, 5, 'km', null],
+      ['Barbell Squat', 'normal', 100, 'kg', 5, null, null, 'km', null],
+      ['Barbell Squat', 'normal', 102.5, 'kg', 5, null, null, 'km', null],
+    ],
+  );
+  assert.equal(db.all("SELECT mode FROM exercise WHERE name = 'Outdoor Jog'")[0].mode, 'distance');
+
+  const again = previewImport(db, readImport(db, [csv], 'Australia/Sydney'));
+  assert.deepEqual(again.counts.workout, { new: 0, duplicates: 0, unchanged: 3 });
+  assert.equal(again.counts.workout_set.new, 0);
+  assert.deepEqual(again.unmatched, []);
+
+  // Renaming an imported Fitbod workout still prevents duplicating it on re-import
+  const firstId = db.all('SELECT id FROM workout ORDER BY started_at LIMIT 1')[0].id as string;
+  renameWorkout(db, firstId, 'Upper Body Push');
+  const afterRename = previewImport(db, readImport(db, [csv], 'Australia/Sydney'));
+  assert.deepEqual(afterRename.counts.workout, { new: 0, duplicates: 0, unchanged: 3 });
+  assert.equal(afterRename.counts.workout_set.new, 0);
+});
+
+test('a Fitbod imperial export keeps lb units, and missing columns or bad rows are rejected', () => {
+  const db = openDb(':memory:');
+  const imperial = fitbodHeader.replace('Weight(kg)', 'Weight(lbs)');
+  const imp = readImport(db, [fitbod(['2026-03-02 18:30:00 +0000,Leg Press,10,225,0,250,0,0,false,deep,1.0'], imperial)], 'UTC');
+  assert.deepEqual(imp.errors, []);
+  applyImport(db, imp, 'skip');
+  assert.deepEqual({ ...db.all('SELECT weight, unit, reps, distance, distance_unit, comment FROM workout_set')[0] }, {
+    weight: 225,
+    unit: 'lb',
+    reps: 10,
+    distance: 0.25,
+    distance_unit: 'km',
+    comment: 'deep',
+  });
+
+  const missing = readImport(db, [fitbod([], 'Exercise,Reps,Weight(kg),isWarmup')], 'UTC');
+  assert.deepEqual(missing.errors, ['This Fitbod export is missing the columns Date, Duration(s), Distance(m), Note']);
+
+  const bad = readImport(
+    db,
+    [
+      fitbod([
+        '2026-02-30 12:00:00 +0000,,5.5,-10,-5,-1,0,0,maybe,,-2',
+        'not-a-date,Leg Press,10,heavy,abc,0,0,0,false,,1.0',
+      ]),
+    ],
+    'UTC',
+  );
+  assert.deepEqual(bad.errors, [
+    'Fitbod line 2: Date must be YYYY-MM-DD HH:MM:SS (+0000) or ISO; Exercise is required; isWarmup must be true or false; Reps must be a whole number; Weight(kg) must be a non-negative number; Duration(s) must be a non-negative number; Distance(m) must be a non-negative number; multiplier must be a non-negative number',
+    'Fitbod line 3: Date must be YYYY-MM-DD HH:MM:SS (+0000) or ISO; Weight(kg) must be a non-negative number; Duration(s) must be a non-negative number',
+  ]);
+  assert.throws(() => applyImport(db, bad, 'skip'), /nothing was written/);
 });

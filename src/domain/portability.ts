@@ -7,7 +7,7 @@ import { forgetHealth } from './health.ts';
 import { photoName } from './measurements.ts';
 import { isDate, localDate, optionalFields } from './rules.ts';
 import { badSetting } from './workouts.ts';
-import { fromFitNotes, fromHevy, fromHevyMeasurements, fromStrengthLog, fromStrong, fromStrongMeasurements, isFitNotes, isHevy, isHevyMeasurements, isStrengthLog, isStrong, isStrongMeasurements, resolveExercises, drain, each, type Found, type Match } from './apps.ts';
+import { fromFitbod, fromFitNotes, fromHevy, fromHevyMeasurements, fromStrengthLog, fromStrong, fromStrongMeasurements, isFitbod, isFitNotes, isHevy, isHevyMeasurements, isStrengthLog, isStrong, isStrongMeasurements, resolveExercises, drain, each, type Found, type Match } from './apps.ts';
 
 const deviceSettings = new Set(['backupFolder', 'backupAt', 'backupError', 'backupDismissedAt', 'exportedAt', 'health', 'healthAt', 'healthError', 'healthRead', 'healthReadAt', 'healthReadError', 'onboarded']);
 
@@ -216,6 +216,7 @@ export function* readImportSteps(db: Db, chunks: Iterable<Uint8Array>, timeZone 
       if (isHevy(rows[0])) return { ...(yield* fromHevy(db, rows, timeZone, errors)), app: 'hevy', errors };
       if (isHevyMeasurements(rows[0])) return { ...fromHevyMeasurements(db, rows, errors), app: 'hevy', errors };
       if (isStrengthLog(rows[0])) return { ...(yield* fromStrengthLog(db, rows, timeZone, errors)), app: 'strengthlog', errors };
+      if (isFitbod(rows[0])) return { ...(yield* fromFitbod(db, rows, timeZone, errors)), app: 'fitbod', errors };
       return { tables: yield* fromTemplate(db, rows, timeZone, errors), errors };
     }
     const files = unpack(stream, errors, photos, photo);

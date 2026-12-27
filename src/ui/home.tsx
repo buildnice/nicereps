@@ -2,6 +2,8 @@ import { router, useFocusEffect } from 'expo-router';
 import { Fragment, memo, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { AppState, Image, StyleSheet, useWindowDimensions, View } from 'react-native';
 import type { Icon as Phosphor } from 'phosphor-react-native';
+import { BarbellIcon } from 'phosphor-react-native/src/icons/Barbell';
+import { CalculatorIcon } from 'phosphor-react-native/src/icons/Calculator';
 import { CaretDownIcon } from 'phosphor-react-native/src/icons/CaretDown';
 import { CaretRightIcon } from 'phosphor-react-native/src/icons/CaretRight';
 import { DotsThreeIcon } from 'phosphor-react-native/src/icons/DotsThree';
@@ -10,6 +12,7 @@ import { StarIcon } from 'phosphor-react-native/src/icons/Star';
 import Animated, { ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withRepeat, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { consistency } from '@/domain/analytics';
 import { localDate, phaseAt } from '@/domain/rules';
 import * as ops from '@/domain/workouts';
 import { db, readSetting, writeSetting } from '@/platform/db';
@@ -190,7 +193,12 @@ function StartChoices({ onStart }: { onStart: Start }) {
       ))}
       {templates.length > 0 && <Txt variant="caps" tone="muted" style={styles.caps}>Templates</Txt>}
       {templates.map((t) => (
-        <Row key={t.id} title={t.name} meta={`${t.count} exercise${t.count === 1 ? '' : 's'}`} onPress={() => onStart({ templateId: t.id })} />
+        <Row
+          key={t.id}
+          title={t.name}
+          meta={`${t.folder ? `${t.folder} · ` : ''}${t.count} exercise${t.count === 1 ? '' : 's'}`}
+          onPress={() => onStart({ templateId: t.id })}
+        />
       ))}
       <Tap onPress={() => onStart({})} style={[styles.fresh, (recent.length > 0 || templates.length > 0 || (planned && !done)) && { borderTopWidth: 1, borderColor: c.line }]}>
         <View style={[styles.plus, { borderColor: c.text }]}>
@@ -334,20 +342,25 @@ const Dot = memo(function Dot({ date, sets, name, done, now, selected, onSelect 
 
 function Heatmap({ templates, onEdit, onChange }: { templates: ReturnType<typeof ops.listTemplates>; onEdit: Edit; onChange: () => void }) {
   const c = useColors();
+  const { weeklyGoal } = usePrototype();
+  const goal = Number.isInteger(weeklyGoal) && weeklyGoal >= 1 ? weeklyGoal : 3;
   const now = today();
   const load = () => {
     const days = ops.calendar(db, now, 12, 7);
-    return { now, templates, days, rows: Array.from({ length: 6 }, (_, row) => days.slice(row * 14, row * 14 + 14)), total: days.reduce((sum, d) => sum + d.sets, 0) };
+    const streak = consistency(db, now, goal).currentStreak;
+    return { now, templates, goal, days, rows: Array.from({ length: 6 }, (_, row) => days.slice(row * 14, row * 14 + 14)), total: days.reduce((sum, d) => sum + d.sets, 0), streak };
   };
   const [heat, setHeat] = useState(load);
   // templates is replaced on every refresh, so it doubles as the reload signal for logged sets
-  if (heat.now !== now || heat.templates !== templates) setHeat(load());
-  const { days, rows, total } = heat;
+  if (heat.now !== now || heat.templates !== templates || heat.goal !== goal) setHeat(load());
+  const { days, rows, total, streak } = heat;
   const [selected, setSelected] = useState<string | null>(null);
   const day = days.find((d) => d.date === selected);
+  const setsLabel = `${total} working set${total === 1 ? '' : 's'}`;
+  const aside = streak > 0 ? `${streak}w streak · ${setsLabel}` : setsLabel;
 
   return (
-    <Section title="12 weeks" aside={`${total} working set${total === 1 ? '' : 's'}`}>
+    <Section title="12 weeks" aside={aside}>
       <View style={styles.heatRows}>
         {rows.map((row, i) => (
           <View key={i} style={styles.heat}>
@@ -448,7 +461,7 @@ function MuscleSets() {
         </Tap>
       )}
       <Txt variant="small" tone="muted" style={{ marginTop: space.s }}>
-        Completed normal and drop sets in finished workouts. Primary muscle 1, secondary 0.5. Warm-ups excluded.
+        Completed normal, drop and failure sets in finished workouts. Primary muscle 1, secondary 0.5. Warm-ups excluded.
       </Txt>
     </Section>
   );
@@ -520,6 +533,7 @@ function BackupReminder() {
 }
 
 function StatsSummary() {
+  const c = useColors();
   const { units } = usePrototype();
   const read = () => ({ volume: ops.totalVolume(db, today(), 'week'), lifts: ops.lifts(db).length, starred: ops.personalRecords(db, true) });
   const [{ volume, lifts, starred }, setStats] = useState(read);
@@ -537,6 +551,24 @@ function StatsSummary() {
         </Row>
       ))}
       <Row title="Show all" meta={lifts ? `Volume, PRs and ${lifts} lift${lifts === 1 ? '' : 's'}` : 'Volume, PRs and lifts'} onPress={() => router.push('/stats')} />
+      <View style={[styles.quickRow, { borderColor: c.line }]}>
+        <Tap
+          accessibilityLabel="Calculators, 1RM and plate loader"
+          onPress={() => router.push('/calculators')}
+          style={[styles.quickPill, { backgroundColor: c.raised }]}
+        >
+          <Icon of={CalculatorIcon} size="s" tone="muted" />
+          <Txt variant="label" numberOfLines={1}>Calculators</Txt>
+        </Tap>
+        <Tap
+          accessibilityLabel="Exercises, exercise library"
+          onPress={() => router.push('/exercises')}
+          style={[styles.quickPill, { backgroundColor: c.raised }]}
+        >
+          <Icon of={BarbellIcon} size="s" tone="muted" />
+          <Txt variant="label" numberOfLines={1}>Exercises</Txt>
+        </Tap>
+      </View>
     </Section>
   );
 }
@@ -548,6 +580,7 @@ function Recent() {
   return (
     <Section title="Recent">
       {workouts.map((w) => <WorkoutRow key={w.id} workout={w} from="Recent" />)}
+      <Row title="Show all" meta="Search history and monthly calendar" onPress={() => router.push('/history')} />
     </Section>
   );
 }
@@ -581,4 +614,6 @@ const styles = StyleSheet.create({
   // The whole group (label, elapsed, rest, caret) centres as one, so a rest timer never pushes the label off-centre.
   strip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', columnGap: space.s, paddingHorizontal: space.xl, paddingVertical: space.xs },
   ghost: { alignSelf: 'flex-start', marginTop: space.m, paddingHorizontal: space.l, borderWidth: 1, borderRadius: radius.pill },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: space.s, paddingTop: space.m, borderTopWidth: StyleSheet.hairlineWidth },
+  quickPill: { flexGrow: 1, flexBasis: 0, minWidth: 124, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.s, paddingHorizontal: space.m, borderRadius: radius.pill },
 });

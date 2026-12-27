@@ -1,7 +1,7 @@
 import type { Db, Row, Value } from './db.ts';
 
 export type Role = 'primary' | 'secondary';
-export type SetType = 'normal' | 'warm-up' | 'drop';
+export type SetType = 'normal' | 'warm-up' | 'drop' | 'failure';
 export type Mapping = { muscle: string; role: Role }[];
 export type Mode = 'reps' | 'duration' | 'distance' | 'interval' | 'check';
 export type WeightUnit = 'kg' | 'lb';
@@ -13,6 +13,7 @@ export type SetFields = {
   reps: number;
   repsEntered?: boolean;
   targetReps?: number | null;
+  targetRepsMax?: number | null;
   completed: boolean;
   duration?: number | null;
   distance?: number | null;
@@ -27,7 +28,7 @@ export type SetFields = {
   fields?: string | null;
 };
 
-const setColumns = 'type, weight, unit, reps, reps_entered, target_reps, completed, duration, distance, distance_unit, rounds, recovery, rest, target_rpe, rpe, comment, options, fields';
+const setColumns = 'type, weight, unit, reps, reps_entered, target_reps, target_reps_max, completed, duration, distance, distance_unit, rounds, recovery, rest, target_rpe, rpe, comment, options, fields';
 
 const setValues = (s: SetFields): Value[] => [
   s.type,
@@ -36,6 +37,7 @@ const setValues = (s: SetFields): Value[] => [
   s.reps,
   Number(!!s.repsEntered),
   s.targetReps ?? null,
+  s.targetRepsMax ?? null,
   Number(s.completed),
   s.duration ?? null,
   s.distance ?? null,
@@ -57,6 +59,7 @@ const toSet = (s: Row): SetFields => ({
   reps: s.reps as number,
   repsEntered: s.reps_entered === 1,
   targetReps: s.target_reps as number | null,
+  targetRepsMax: (s.target_reps_max as number | null) ?? null,
   completed: s.completed === 1,
   duration: s.duration as number | null,
   distance: s.distance as number | null,
@@ -117,16 +120,33 @@ export const exercises = (db: Db, query = '', limit = -1, mode: Mode | null = nu
 
 export const templates = (db: Db) =>
   db
-    .all('SELECT t.id, t.name, COUNT(te.id) AS count FROM template t LEFT JOIN template_exercise te ON te.template_id = t.id GROUP BY t.id ORDER BY t.name')
-    .map((t) => ({ id: t.id as string, name: t.name as string, count: t.count as number }));
+    .all('SELECT t.id, t.name, t.folder, COUNT(te.id) AS count FROM template t LEFT JOIN template_exercise te ON te.template_id = t.id GROUP BY t.id ORDER BY t.folder IS NOT NULL, t.folder COLLATE NOCASE, t.name')
+    .map((t) => ({ id: t.id as string, name: t.name as string, folder: (t.folder as string | null) ?? null, count: t.count as number }));
+
+export const templateFolders = (db: Db): string[] => {
+  const rows = db.all("SELECT folder FROM template WHERE folder IS NOT NULL AND folder != '' ORDER BY folder COLLATE NOCASE, name");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rows) {
+    const folder = r.folder as string;
+    const key = folder.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(folder);
+    }
+  }
+  return out;
+};
 
 export const templateId = (db: Db, name: string) => one(db, 'SELECT id FROM template WHERE name = ?', [name]).id as string;
 
-export const insertTemplate = (db: Db, id: string, name: string) => db.run('INSERT INTO template (id, name) VALUES (?, ?)', [id, name]);
+export const insertTemplate = (db: Db, id: string, name: string, folder: string | null = null) =>
+  db.run('INSERT INTO template (id, name, folder) VALUES (?, ?, ?)', [id, name, folder]);
 
-export const resetTemplate = (db: Db, id: string, name: string) => {
+export const resetTemplate = (db: Db, id: string, name: string, folder?: string | null) => {
   one(db, 'SELECT id FROM template WHERE id = ?', [id]);
-  db.run('UPDATE template SET name = ? WHERE id = ?', [name, id]);
+  if (folder === undefined) db.run('UPDATE template SET name = ? WHERE id = ?', [name, id]);
+  else db.run('UPDATE template SET name = ?, folder = ? WHERE id = ?', [name, folder, id]);
   db.run('DELETE FROM template_exercise WHERE template_id = ?', [id]);
 };
 
@@ -138,10 +158,10 @@ export const deleteTemplate = (db: Db, id: string) => {
 export const insertTemplateExercise = (db: Db, id: string, templateId: string, exerciseId: string, position: number, superset: string | null = null) =>
   db.run('INSERT INTO template_exercise (id, template_id, exercise_id, position, superset) VALUES (?, ?, ?, ?, ?)', [id, templateId, exerciseId, position, superset]);
 
-const templateSetColumns = 'type, weight, unit, reps, duration, distance, distance_unit, rounds, recovery, rest, target_rpe, options';
+const templateSetColumns = 'type, weight, unit, reps, target_reps_max, duration, distance, distance_unit, rounds, recovery, rest, target_rpe, options';
 
 export const insertTemplateSet = (db: Db, id: string, templateExerciseId: string, position: number, set: Omit<SetFields, 'completed'>) =>
-  db.run(`INSERT INTO template_set (id, template_exercise_id, position, ${templateSetColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+  db.run(`INSERT INTO template_set (id, template_exercise_id, position, ${templateSetColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
     id,
     templateExerciseId,
     position,
@@ -149,6 +169,7 @@ export const insertTemplateSet = (db: Db, id: string, templateExerciseId: string
     set.weight,
     set.unit ?? 'kg',
     set.reps,
+    set.targetRepsMax ?? null,
     set.duration ?? null,
     set.distance ?? null,
     set.distanceUnit ?? 'km',
@@ -160,33 +181,41 @@ export const insertTemplateSet = (db: Db, id: string, templateExerciseId: string
   ]);
 
 export const templatePlan = (db: Db, templateId: string) => {
-  const name = one(db, 'SELECT name FROM template WHERE id = ?', [templateId]).name as string;
-  const exercises = db
-    .all('SELECT te.id, te.exercise_id, te.superset, e.name, e.mode, e.note FROM template_exercise te JOIN exercise e ON e.id = te.exercise_id WHERE te.template_id = ? ORDER BY te.position', [
-      templateId,
-    ])
-    .map((e) => ({
-      exerciseId: e.exercise_id as string,
-      name: e.name as string,
-      mode: e.mode as Mode,
-      exerciseNote: e.note as string | null,
-      superset: e.superset as string | null,
-      sets: db.all(`SELECT ${templateSetColumns} FROM template_set WHERE template_exercise_id = ? ORDER BY position`, [e.id]).map((s): Omit<SetFields, 'completed' | 'rpe' | 'comment'> => ({
-        type: s.type as SetType,
-        weight: s.weight as number,
-        unit: s.unit as WeightUnit,
-        reps: s.reps as number,
-        duration: s.duration as number | null,
-        distance: s.distance as number | null,
-        distanceUnit: s.distance_unit as DistanceUnit,
-        rounds: s.rounds as number | null,
-        recovery: s.recovery as number | null,
-        rest: s.rest as number | null,
-        targetRpe: s.target_rpe as number | null,
-        options: s.options === null ? null : s.options === 1,
-      })),
-    }));
-  return { id: templateId, name, exercises };
+  const row = one(db, 'SELECT name, folder FROM template WHERE id = ?', [templateId]);
+  const name = row.name as string;
+  const folder = (row.folder as string | null) ?? null;
+  const exerciseRows = db.all(
+    'SELECT te.id, te.exercise_id, te.superset, e.name, e.mode, e.note FROM template_exercise te JOIN exercise e ON e.id = te.exercise_id WHERE te.template_id = ? ORDER BY te.position',
+    [templateId],
+  );
+  const ids = JSON.stringify(exerciseRows.map((e) => e.id));
+  const setsByExercise = groupBy(
+    db.all(`SELECT template_exercise_id, ${templateSetColumns} FROM template_set WHERE template_exercise_id IN (SELECT value FROM json_each(?)) ORDER BY position`, [ids]),
+    'template_exercise_id',
+  );
+  const exercises = exerciseRows.map((e) => ({
+    exerciseId: e.exercise_id as string,
+    name: e.name as string,
+    mode: e.mode as Mode,
+    exerciseNote: e.note as string | null,
+    superset: e.superset as string | null,
+    sets: (setsByExercise.get(e.id) ?? []).map((s): Omit<SetFields, 'completed' | 'rpe' | 'comment'> => ({
+      type: s.type as SetType,
+      weight: s.weight as number,
+      unit: s.unit as WeightUnit,
+      reps: s.reps as number,
+      targetRepsMax: (s.target_reps_max as number | null) ?? null,
+      duration: s.duration as number | null,
+      distance: s.distance as number | null,
+      distanceUnit: s.distance_unit as DistanceUnit,
+      rounds: s.rounds as number | null,
+      recovery: s.recovery as number | null,
+      rest: s.rest as number | null,
+      targetRpe: s.target_rpe as number | null,
+      options: s.options === null ? null : s.options === 1,
+    })),
+  }));
+  return { id: templateId, name, folder, exercises };
 };
 
 export const schedule = (db: Db) =>
@@ -235,7 +264,7 @@ export const insertWorkoutExercise = (db: Db, id: string, workoutId: string, exe
 
 export const insertSet = (db: Db, id: string, workoutExerciseId: string, set: SetFields) =>
   db.run(
-    `INSERT INTO workout_set (id, workout_exercise_id, position, ${setColumns}) SELECT ?, ?, COUNT(*), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM workout_set WHERE workout_exercise_id = ?`,
+    `INSERT INTO workout_set (id, workout_exercise_id, position, ${setColumns}) SELECT ?, ?, COUNT(*), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM workout_set WHERE workout_exercise_id = ?`,
     [id, workoutExerciseId, ...setValues(set), workoutExerciseId],
   );
 
@@ -250,7 +279,7 @@ export const setPlace = (db: Db, id: string) => {
 };
 
 export const updateSet = (db: Db, id: string, set: SetFields) =>
-  db.run(`UPDATE workout_set SET (${setColumns}) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?`, [...setValues(set), id]);
+  db.run(`UPDATE workout_set SET (${setColumns}) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?`, [...setValues(set), id]);
 
 export const lastSet = (db: Db, workoutExerciseId: string) => {
   const row =
@@ -380,7 +409,7 @@ export const workouts = (db: Db, where: string, params: Value[], limit = -1, exe
   const exercises = groupBy(exerciseRows, 'workout_id');
   return rows.map((w) => ({
     id: w.id as string,
-    templateId: w.template_id as string | null,
+    templateId: (w.template_id as string | null) ?? null,
     name: w.name as string,
     date: w.date as string,
     timeZone: w.time_zone as string,
@@ -407,6 +436,48 @@ export const workouts = (db: Db, where: string, params: Value[], limit = -1, exe
       sets: (sets.get(e.id) ?? []).map((s) => ({ id: s.id as string, ...toSet(s) })),
     })),
   }));
+};
+
+const prefixedSetColumns = setColumns
+  .split(', ')
+  .map((c) => `s.${c}`)
+  .join(', ');
+
+export const finishedWorkingSets = (db: Db, opts?: { exerciseIds?: string[]; before?: { date: string; startedAt: string } }) => {
+  if (opts?.exerciseIds && !opts.exerciseIds.length) return [];
+  const clauses = ["w.finished_at IS NOT NULL", "s.completed = 1", "s.type != 'warm-up'"];
+  const params: Value[] = [];
+  if (opts?.exerciseIds) {
+    clauses.push('we.exercise_id IN (SELECT value FROM json_each(?))');
+    params.push(JSON.stringify(opts.exerciseIds));
+  }
+  if (opts?.before) {
+    clauses.push('(w.date, w.started_at) < (?, ?)');
+    params.push(opts.before.date, opts.before.startedAt);
+  }
+  return db
+    .all(
+      `SELECT w.id AS workout_id, w.date, w.started_at, w.name AS workout_name, we.exercise_id, e.name AS exercise_name, e.mode, e.source, s.id, ${prefixedSetColumns}
+       FROM workout_set s
+       JOIN workout_exercise we ON we.id = s.workout_exercise_id
+       JOIN workout w ON w.id = we.workout_id
+       JOIN exercise e ON e.id = we.exercise_id
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY w.date DESC, w.started_at DESC, we.position ASC, s.position ASC`,
+      params,
+    )
+    .map((r) => ({
+      workoutId: r.workout_id as string,
+      date: r.date as string,
+      startedAt: r.started_at as string,
+      workoutName: r.workout_name as string,
+      exerciseId: r.exercise_id as string,
+      exerciseName: r.exercise_name as string,
+      mode: r.mode as Mode,
+      source: r.source as string | null,
+      id: r.id as string,
+      ...toSet(r),
+    }));
 };
 
 export const muscleRows = (db: Db, from: string, to: string) =>

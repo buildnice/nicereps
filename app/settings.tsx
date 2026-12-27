@@ -9,6 +9,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 
 import { kitOptions } from '@/domain/plates';
 import type { HomeSection } from '@/domain/rules';
+import type { WarmupScheme } from '@/domain/warmups';
 import { homeLayout, kit } from '@/domain/workouts';
 import { backupFolder, chooseBackupFolder, eraseData, exportData, folderName, shareTemplate, stopBackup } from '@/platform/data';
 import { db, readSetting, writeSetting } from '@/platform/db';
@@ -26,9 +27,11 @@ import { Chip } from '@/ui/workout';
 import { Choice, Icon, radius, space, Tap, Txt, useColors, usePrototype } from '@/ui/theme';
 
 export default function Settings() {
-  const { scheme, setScheme, units, setUnit, reset } = usePrototype();
+  const { scheme, setScheme, units, setUnit, intensityScale, setIntensityScale, weeklyGoal, setWeeklyGoal, reset } = usePrototype();
   const c = useColors();
   const [reminders, setReminders] = useState(readReminders);
+  const [warmupScheme, setWarmupScheme] = useState<WarmupScheme>(readWarmupScheme);
+  const [autoSkipDropRest, setAutoSkipDropRest] = useState(() => readSetting('autoSkipDropRest') === '1');
   const [, setKitChanged] = useState(0);
   const u = units.weight;
   const owned = kit(db, u);
@@ -52,7 +55,13 @@ export default function Settings() {
   const [confirming, setConfirming] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [{ folder, backupAt, backupError }, setBackup] = useState(readBackup);
-  useFocusEffect(useCallback(() => setBackup(readBackup()), [setBackup]));
+  useFocusEffect(
+    useCallback(() => {
+      setBackup(readBackup());
+      setWarmupScheme(readWarmupScheme());
+      setAutoSkipDropRest(readSetting('autoSkipDropRest') === '1');
+    }, [setBackup]),
+  );
   const [linkError, setLinkError] = useState<string | null>(null);
   const open = (url: string) => {
     setLinkError(null);
@@ -95,6 +104,45 @@ export default function Settings() {
         </View>
         <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>Barbell exercises show the plates per side.</Txt>
       </View>
+      <Choice
+        title="Intensity scale"
+        value={intensityScale}
+        options={[['rpe', 'RPE (1–10)'], ['rir', 'RIR (0–9)']]}
+        onChange={setIntensityScale}
+      />
+      <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>
+        Choose RPE or Reps in Reserve for sets and calculators. Stored values convert automatically.
+      </Txt>
+      <Chips
+        title="Weekly goal"
+        value={String(weeklyGoal)}
+        options={['1', '2', '3', '4', '5', '6', '7'].map((n) => [n, n])}
+        onChange={(n) => setWeeklyGoal(Number(n))}
+      />
+      <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>
+        Workouts per week needed to maintain your weekly streak.
+      </Txt>
+      <Choice
+        title="Warm-up style"
+        value={warmupScheme}
+        options={[['quick', 'Quick'], ['standard', 'Standard'], ['heavy', 'Heavy']]}
+        onChange={(next) => {
+          writeSetting('warmupScheme', next);
+          setWarmupScheme(next);
+        }}
+      />
+      <Choice
+        title="Skip rest before drop sets"
+        value={autoSkipDropRest}
+        options={[[false, 'Off'], [true, 'On']]}
+        onChange={(on) => {
+          writeSetting('autoSkipDropRest', on ? '1' : '0');
+          setAutoSkipDropRest(on);
+        }}
+      />
+      <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>
+        Does not auto-start the rest timer when the next set is a drop set.
+      </Txt>
       <Choice title="Planned-workout reminders" value={reminders.workout} options={[[false, 'Off'], [true, 'On']]} onChange={(on) => on !== reminders.workout && saveReminders({ reminders: on ? '1' : '0' })} />
       {reminders.workout && <TimeField title="Workout reminder time" value={reminders.workoutTime} onSave={(time) => saveReminders({ reminderTime: time })} />}
       <Choice
@@ -204,7 +252,7 @@ export default function Settings() {
         <Tap onPress={() => router.push('/import')} style={button}>
           <Txt variant="label">Import data</Txt>
         </Tap>
-        <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>From a nicereps export, a filled blank template, or a Strong, Hevy, FitNotes or StrengthLog export. You preview everything first.</Txt>
+        <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>From a nicereps export, a filled blank template, or a Strong, Hevy, FitNotes, StrengthLog or Fitbod export. You preview everything first.</Txt>
         <Tap
           onPress={() => shareTemplate().catch((e) => setError(`Sharing failed: ${(e as Error).message}`))}
           style={button}
@@ -212,7 +260,7 @@ export default function Settings() {
           <Txt variant="label">Blank CSV template</Txt>
         </Tap>
         <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>
-          One row per set. Rows with the same date and workout name make one workout. Columns: date (YYYY-MM-DD), workout, exercise (a name from your exercise list), type (normal, warm-up or drop), weight, unit (kg or lb), reps, duration (seconds), distance (km), rounds, recovery (seconds), rest (seconds), rpe (1 to 10), comment. Only date, workout and exercise are required.
+          One row per set. Rows with the same date and workout name make one workout. Columns: date (YYYY-MM-DD), workout, exercise (a name from your exercise list), type (normal, warm-up, drop or failure), weight, unit (kg or lb), reps, duration (seconds), distance (km), rounds, recovery (seconds), rest (seconds), rpe (1 to 10), comment. Only date, workout and exercise are required.
         </Txt>
         {error && <Txt variant="meta" accessibilityLiveRegion="polite" style={{ marginTop: space.s }}>{error}</Txt>}
         <Tap
@@ -285,6 +333,11 @@ const segment = <View style={{ height: space.xxl }} />;
 function Group({ title }: { title: string }) {
   return <Txt variant="heading" accessibilityRole="header" style={{ marginTop: space.l }}>{title}</Txt>;
 }
+
+const readWarmupScheme = (): WarmupScheme => {
+  const saved = readSetting('warmupScheme');
+  return saved === 'quick' || saved === 'heavy' ? saved : 'standard';
+};
 
 const readReminders = () => {
   const repeat = measureRepeat();

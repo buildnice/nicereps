@@ -11,6 +11,8 @@ export const db: Db = {
   run: (sql, params) => void sqlite.executeSync(sql, params),
 };
 
+db.run('PRAGMA journal_mode = WAL');
+db.run('PRAGMA synchronous = FULL');
 migrate(db);
 
 // Import steps hold a transaction across yields, so imports, exports, backups and health sync take turns.

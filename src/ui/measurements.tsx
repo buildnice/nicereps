@@ -15,6 +15,7 @@ import { addDays, convert, type Unit } from '@/domain/rules';
 import { db } from '@/platform/db';
 import { addPhoto, deletePhoto, photoUri } from '@/platform/photos';
 
+import { TrendChart } from './charts';
 import { ActiveStrip, dayLabel, parseDate, Row, Section } from './home';
 import { parse, type Draft } from './draft';
 import { Keypad } from './keypad';
@@ -330,8 +331,19 @@ function Figure({ preset }: { preset: string }) {
 }
 
 export function Trend({ series, unit, compact }: { series: { name: string; entries: { date: string; value: number }[] }; unit: string; compact?: boolean }) {
+  if (!series.entries.length) return null;
+  if (!compact) {
+    return (
+      <View style={styles.trendWrap}>
+        <TrendChart points={series.entries} unit={unit} title={series.name} />
+      </View>
+    );
+  }
+  return <CompactTrend entries={series.entries} />;
+}
+
+function CompactTrend({ entries }: { entries: { date: string; value: number }[] }) {
   const c = useColors();
-  const { entries } = series;
   const [width, setWidth] = useState(0);
   const drawn = useSharedValue(1);
   const reduce = useReducedMotion();
@@ -341,11 +353,13 @@ export function Trend({ series, unit, compact }: { series: { name: string; entri
   const time = (e: { date: string }) => parseDate(e.date).getTime();
   const start = time(entries[0]);
   const span = time(entries[entries.length - 1]) - start;
-  const height = compact ? sparkHeight : trendHeight;
-  const points = entries.map((e) => ({
-    x: dot + (span ? (time(e) - start) / span : 0.5) * (width - 2 * dot),
-    y: dot + (max > min ? (max - e.value) / (max - min) : 0.5) * (height - 2 * dot),
-  }));
+  const points =
+    width > 0
+      ? entries.map((e) => ({
+          x: dot + (span ? (time(e) - start) / span : 0.5) * Math.max(0, width - 2 * dot),
+          y: dot + (max > min ? (max - e.value) / (max - min) : 0.5) * (sparkHeight - 2 * dot),
+        }))
+      : [];
   const line = Skia.Path.Make();
   points.forEach(({ x, y }, i) => (i ? line.lineTo(x, y) : line.moveTo(x, y)));
   const last = points[points.length - 1];
@@ -358,39 +372,28 @@ export function Trend({ series, unit, compact }: { series: { name: string; entri
     drawn.set(0);
     drawn.set(withTiming(1, { duration: 480, easing: EASE_OUT, reduceMotion: ReduceMotion.System }));
   }, [key, reduce, drawn]);
-  const ends = [entries[0], entries[entries.length - 1]].map((e) => dayLabel(parseDate(e.date)));
 
   return (
     <View
-      accessible={!compact}
-      accessibilityLabel={`${series.name} trend, ${ends[0]} ${entries[0].value} to ${ends[1]} ${entries[entries.length - 1].value} ${unit}, range ${min} to ${max}`}
-      style={{ marginVertical: space.s }}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={styles.trendWrap}
     >
-      <View style={{ flexDirection: 'row', gap: space.m }}>
-        {/* Canvas onLayout and onSize are unreliable on Fabric; measure the wrapper instead. */}
-        <View style={{ flex: 1 }} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-          <Canvas style={{ height }}>
+      {/* Canvas onLayout and onSize are unreliable on Fabric; measure the wrapper instead. */}
+      <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+        {width > 0 ? (
+          <Canvas style={{ height: sparkHeight }}>
             <Path path={line} style="stroke" strokeWidth={4} strokeJoin="round" strokeCap="round" color={c.heat[2]} end={drawn} />
             {points.slice(0, -1).map((p, i) => (
               <Circle key={i} cx={p.x} cy={p.y} r={dot} color={c.heat[3]} />
             ))}
-            <Circle cx={last.x} cy={last.y} r={dot} color={c.text} />
+            {last && <Circle cx={last.x} cy={last.y} r={dot} color={c.text} />}
           </Canvas>
-        </View>
-        {!compact && (
-          <View style={{ height, justifyContent: 'space-between' }}>
-            <Txt variant="meta" tone="muted">{max}</Txt>
-            <Txt variant="meta" tone="muted">{min}</Txt>
-          </View>
+        ) : (
+          <View style={{ height: sparkHeight }} />
         )}
       </View>
-      {!compact && (
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: space.s }}>
-          {ends.map((d, i) => (
-            <Txt key={i} variant="meta" tone="muted">{d}</Txt>
-          ))}
-        </View>
-      )}
     </View>
   );
 }
@@ -686,11 +689,11 @@ function Photos({ date }: { date: string }) {
   );
 }
 
-const trendHeight = 64;
 const sparkHeight = 28;
 const dot = 4;
 
 const styles = StyleSheet.create({
+  trendWrap: { marginVertical: space.s },
   ghost: { alignSelf: 'flex-start', marginTop: space.m, paddingHorizontal: space.l, borderWidth: 1, borderRadius: radius.pill },
   text: { borderRadius: radius.s, paddingHorizontal: space.m, minHeight: 48, ...type.input, marginTop: space.s },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.s, marginTop: space.s },
