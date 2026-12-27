@@ -19,8 +19,8 @@ const usage = `Usage: nicereps <db-file> <command> [args]
                                         --from copies that exercise; given values override it
   exercises [search]                    list exercises, custom first
   default-map <exercise> <primary,...> [secondary,...]
-  start [template] [--from WORKOUT] [--at ISO] [--tz TZ]
-                                        start fresh, from a template, or from an earlier workout
+  start [template] [--last] [--from WORKOUT] [--at ISO] [--tz TZ]
+                                        start fresh, from a template (or its last session with --last), or from an earlier workout
   active                                show unfinished workouts
   add <workout> <exercise>              add an exercise to a workout
   set <workout-exercise> [weight] [reps] [normal|warm-up|drop] [FIELDS]
@@ -118,9 +118,10 @@ const parsed = parseArgs({
     ),
     map: { type: 'string', multiple: true },
     mark: { type: 'boolean' },
+    last: { type: 'boolean' },
   },
 });
-const values = parsed.values as Record<string, string | undefined> & { map?: string[]; mark?: boolean };
+const values = parsed.values as Record<string, string | undefined> & { map?: string[]; mark?: boolean; last?: boolean };
 const [file, command, ...args] = parsed.positionals;
 
 const required: Record<string, number> = {
@@ -310,6 +311,7 @@ try {
         ops.startWorkout(db, {
           templateId: args[0] ? templateId(db, args[0]) : null,
           fromWorkoutId: values.from,
+          numbers: values.last ? 'last' : 'template',
           now: values.at ? new Date(values.at) : undefined,
           timeZone: values.tz,
         }),

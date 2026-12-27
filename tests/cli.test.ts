@@ -149,3 +149,21 @@ test('CLI health-read adds store weights to dates with none, once, without writi
   writeFileSync(samples, JSON.stringify([{ id: 'c', at: '2026-10-09T21:30:00Z', kg: -1 }]));
   assert.throws(() => cli('health-read', samples), /Expected a JSON array/);
 });
+
+test('CLI start --last copies weights from last run while keeping template target reps', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nicereps-'));
+  const cli = (...args: string[]) => run(join(dir, 'last.sqlite'), ...args);
+  cli('seed');
+  const first = cli('start', 'Push A', '--at', '2026-10-12T07:00:00+10:00', '--tz', 'Australia/Brisbane');
+  const benchSets = [...cli('show', first).matchAll(/(\S+)\s+normal\s+82\.5 kg × 0/g)].map((m) => m[1]);
+  cli('edit', benchSets[0], '--weight', '85', '--reps', '10', '--done', 'true');
+  cli('edit', benchSets[1], '--weight', '85', '--reps', '6', '--done', 'true');
+  cli('finish', first);
+  const next = cli('start', 'Push A', '--last', '--at', '2026-10-15T07:00:00+10:00', '--tz', 'Australia/Brisbane');
+  const shown = cli('show', next);
+  assert.match(shown, /normal\s+85 kg × 0\s+-\s+target 8 reps[\s\S]*normal\s+85 kg × 0\s+-\s+target 8 reps/);
+  cli('discard', next);
+  assert.throws(() => cli('start', '--last'), /requires a template/);
+  assert.throws(() => cli('start', '--last', '--from', first), /requires a template/);
+  assert.throws(() => cli('start', 'Push A', '--last', '--from', first), /not both/);
+});

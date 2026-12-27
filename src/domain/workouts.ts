@@ -220,17 +220,36 @@ export const startWorkout = (
 ) =>
   transaction(db, () => {
     if (templateId && fromWorkoutId) throw new Error('Start from a template or a workout, not both');
+    if (numbers === 'last' && !templateId) throw new Error('Repeating the last session requires a template');
     if (unfinishedWorkouts(db).length) throw new Error('Finish or discard the unfinished workout first');
+    const from = fromWorkoutId ? getWorkout(db, fromWorkoutId) : undefined;
+    const ownerTemplateId = from ? from.templateId : templateId;
+    const template = ownerTemplateId ? q.templatePlan(db, ownerTemplateId) : undefined;
     const lastRun = numbers === 'last' && templateId ? q.workouts(db, 'finished_at IS NOT NULL AND template_id = ?', [templateId], 1)[0] : undefined;
-    const plan = fromWorkoutId ? getWorkout(db, fromWorkoutId) : templateId ? q.templatePlan(db, templateId) : { name: 'Workout', exercises: [] };
+    const source = from ?? lastRun ?? template ?? { name: 'Workout', exercises: [] };
     const id = createId();
     const groups: Record<string, string> = {};
-    q.insertWorkout(db, { id, templateId: fromWorkoutId ? null : templateId, name: plan.name, date: localDate(now, timeZone), timeZone, startedAt: now.toISOString() });
-    (lastRun ?? plan).exercises.forEach((e: { exerciseId: string; superset: string | null; note?: string | null; sets: PlannedSet[] }) => {
+    q.insertWorkout(db, { id, templateId: ownerTemplateId, name: (from ?? template ?? source).name, date: localDate(now, timeZone), timeZone, startedAt: now.toISOString() });
+    const templateExercises = [...(template?.exercises ?? [])];
+    source.exercises.forEach((e: { exerciseId: string; superset: string | null; note?: string | null; sets: PlannedSet[] }) => {
       const workoutExerciseId = createId();
       q.insertWorkoutExercise(db, workoutExerciseId, id, e.exerciseId, e.superset ? (groups[e.superset] ??= createId()) : null);
       if (lastRun && e.note) q.setNote(db, 'workout_exercise', workoutExerciseId, e.note);
-      e.sets.forEach((s) => q.insertSet(db, createId(), workoutExerciseId, { ...copied(s), reps: 0, targetReps: s.reps || s.targetReps || null, completed: false }));
+      const matchAt = from || lastRun ? templateExercises.findIndex((t) => t.exerciseId === e.exerciseId) : -1;
+      const queues = new Map<q.SetType, number[]>();
+      if (matchAt >= 0) templateExercises.splice(matchAt, 1)[0].sets.forEach((t) => (queues.get(t.type) ?? queues.set(t.type, []).get(t.type)!).push(t.reps));
+      e.sets.forEach((s) => {
+        const planned = queues.get(s.type)?.shift();
+        const targetReps =
+          from || lastRun
+            ? template
+              ? planned !== undefined
+                ? planned || null
+                : s.targetReps || s.reps || null
+              : s.reps || s.targetReps || null
+            : s.reps || null;
+        q.insertSet(db, createId(), workoutExerciseId, { ...copied(s), reps: 0, targetReps, completed: false });
+      });
     });
     return id;
   });

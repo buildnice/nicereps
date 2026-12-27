@@ -39,6 +39,7 @@ name: Repeat last session copies the template's last run; a note clears on the s
 - assertVisible: Incline Dumbbell Press
 - assertNotVisible: Barbell Bench Press - Medium Grip
 - assertVisible: Set 1 weight, 25
+- assertVisible: Set 1 reps, 0, target 5
 - assertVisible: Bench taken
 - tapOn: Incline Dumbbell Press options
 - tapOn: Note for this workout

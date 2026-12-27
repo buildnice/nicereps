@@ -368,7 +368,7 @@ const groupBy = (rows: Row[], key: string) => {
 };
 
 export const workouts = (db: Db, where: string, params: Value[], limit = -1, exercise: string | null = null) => {
-  const rows = db.all(`SELECT id, name, date, time_zone, started_at, finished_at, note, sleep, feel, energy FROM workout WHERE ${where} ORDER BY date DESC, started_at DESC LIMIT ?`, [...params, limit]);
+  const rows = db.all(`SELECT id, template_id, name, date, time_zone, started_at, finished_at, note, sleep, feel, energy FROM workout WHERE ${where} ORDER BY date DESC, started_at DESC LIMIT ?`, [...params, limit]);
   const ids = JSON.stringify(rows.map((w) => w.id));
   const exerciseRows = db.all(
     'SELECT we.id, we.workout_id, we.exercise_id, e.name, e.mode, e.rest, e.source, e.equipment, e.bar, e.bar_unit, e.note AS exercise_note, we.superset, we.note FROM workout_exercise we JOIN exercise e ON e.id = we.exercise_id WHERE we.workout_id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR e.name = ?) ORDER BY we.position',
@@ -380,6 +380,7 @@ export const workouts = (db: Db, where: string, params: Value[], limit = -1, exe
   const exercises = groupBy(exerciseRows, 'workout_id');
   return rows.map((w) => ({
     id: w.id as string,
+    templateId: w.template_id as string | null,
     name: w.name as string,
     date: w.date as string,
     timeZone: w.time_zone as string,
