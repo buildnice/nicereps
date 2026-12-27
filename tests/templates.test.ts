@@ -107,30 +107,102 @@ test('template reps become targets: a blank set needs reps to be ticked, a typed
   assert.deepEqual([heavy[2].weight > 0, heavy[2].reps], [true, 0]);
 });
 
-test('repeating the last session copies its last run as it was and stays a run of the template', () => {
+test('repeating the last session copies its last run as it was, keeps template target reps, and stays a run of the template', () => {
   const { db, pushA } = setup();
   const fresh = ops.startWorkout(db, { templateId: pushA, numbers: 'last' });
   assert.deepEqual(ops.getWorkout(db, fresh).exercises.map((e) => e.name), ops.getTemplate(db, pushA).exercises.map((e) => e.name));
   ops.discardWorkout(db, fresh);
 
   const run = ops.startWorkout(db, { templateId: pushA });
-  const [bench, ...others] = ops.getWorkout(db, run).exercises;
+  const [bench, press, fly] = ops.getWorkout(db, run).exercises;
   ops.swapExercise(db, bench.id, ops.createExercise(db, 'Incline DB', []));
   ops.correctSet(db, bench.sets[1].id, { weight: 30, reps: 10, completed: true });
   ops.deleteSet(db, bench.sets[3].id);
   ops.noteExercise(db, bench.id, 'Bench taken');
-  ops.removeExercise(db, others.at(-1)!.id);
+  // Overhead Press: log different reps (above and below template target 6) to verify targets come from the template.
+  ops.correctSet(db, press.sets[0].id, { weight: 52.5, reps: 10, completed: true });
+  ops.correctSet(db, press.sets[1].id, { weight: 52.5, reps: 4, completed: true });
+  ops.correctSet(db, press.sets[2].id, { weight: 52.5, reps: 3, completed: true });
+  ops.removeExercise(db, fly.id);
   ops.finishWorkout(db, run, new Date(Date.now() - 60_000));
   const other = ops.startWorkout(db, {});
   ops.addSet(db, ops.addExercise(db, other, exerciseId(db, 'Bench Press')), { weight: 120, reps: 1, completed: true });
   ops.finishWorkout(db, other);
 
-  const was = ops.getWorkout(db, run);
   const last = ops.getWorkout(db, ops.startWorkout(db, { templateId: pushA, numbers: 'last' }));
-  const shape = (w: typeof was) => w.exercises.map((e) => [e.name, e.note, e.sets.map((s) => [s.type, s.weight, s.reps || s.targetReps])]);
-  assert.deepEqual(shape(last), shape(was));
   assert.equal(last.exercises[0].name, 'Incline DB');
   assert.equal(last.exercises[0].note, 'Bench taken');
+  // Swapped exercise keeps its carried-over template targets (10, 8, 8) rather than logged reps (10).
+  assert.deepEqual(last.exercises[0].sets.map((s) => [s.type, s.weight, s.targetReps]), [['warm-up', 40, 10], ['normal', 30, 8], ['normal', 82.5, 8]]);
+  // Unswapped template exercise keeps weights from last run and target reps from the template (6, 6, 6), not (10, 4, 3).
+  assert.deepEqual(last.exercises[1].sets.map((s) => [s.type, s.weight, s.targetReps]), [['normal', 52.5, 6], ['normal', 52.5, 6], ['normal', 52.5, 6]]);
   assert.ok(last.exercises.every((e) => e.sets.every((s) => !s.completed && s.reps === 0)));
   assert.equal(workouts(db, 'id = ? AND template_id = ?', [last.id, pushA]).length, 1);
+  ops.discardWorkout(db, last.id);
+
+  // Editing the template's target reps applies to the next Repeat last session and Repeat workout.
+  const plan = ops.getTemplate(db, pushA);
+  ops.updateTemplate(
+    db,
+    pushA,
+    plan.name,
+    plan.exercises.map((e) => (e.name === 'Overhead Press' ? { ...e, sets: e.sets.map((s) => ({ ...s, reps: 12 })) } : e)),
+  );
+  const updated = ops.getWorkout(db, ops.startWorkout(db, { templateId: pushA, numbers: 'last' }));
+  assert.deepEqual(updated.exercises[1].sets.map((s) => [s.weight, s.targetReps]), [[52.5, 12], [52.5, 12], [52.5, 12]]);
+  ops.discardWorkout(db, updated.id);
+});
+
+test('repeating a workout keeps template target reps when it came from a template, and uses previous reps otherwise', () => {
+  const { db, pushA } = setup();
+  // Workout from template: delete warm-up, log different reps, add an ad-hoc exercise.
+  const fromTpl = ops.startWorkout(db, { templateId: pushA });
+  const [bench] = ops.getWorkout(db, fromTpl).exercises;
+  ops.deleteSet(db, bench.sets[0].id);
+  ops.correctSet(db, bench.sets[1].id, { weight: 85, reps: 10, completed: true });
+  ops.correctSet(db, bench.sets[2].id, { weight: 85, reps: 7, completed: true });
+  ops.correctSet(db, bench.sets[3].id, { weight: 85, reps: 5, completed: true });
+  const dipId = ops.createExercise(db, 'Dip', []);
+  const dip = ops.addExercise(db, fromTpl, dipId);
+  ops.addSet(db, dip, { weight: 10, reps: 11, completed: true });
+  ops.finishWorkout(db, fromTpl);
+
+  // Repeating via fromWorkoutId keeps template targets (8, 8, 8) without shifting onto the deleted warm-up (10),
+  // falls back to logged reps (11) for an ad-hoc exercise not in the template, and stays linked to the template.
+  const repeat1 = ops.getWorkout(db, ops.startWorkout(db, { fromWorkoutId: fromTpl }));
+  assert.equal(repeat1.templateId, pushA);
+  assert.deepEqual(repeat1.exercises[0].sets.map((s) => [s.type, s.weight, s.targetReps]), [['normal', 85, 8], ['normal', 85, 8], ['normal', 85, 8]]);
+  assert.deepEqual(repeat1.exercises.at(-1)!.sets.map((s) => [s.weight, s.targetReps]), [[10, 11]]);
+  // Repeating a second time still uses the template's targets (8), even if reps missed again.
+  ops.correctSet(db, repeat1.exercises[0].sets[0].id, { reps: 6, completed: true });
+  ops.finishWorkout(db, repeat1.id);
+  const repeat2 = ops.getWorkout(db, ops.startWorkout(db, { fromWorkoutId: repeat1.id }));
+  assert.deepEqual(repeat2.exercises[0].sets.map((s) => s.targetReps), [8, 8, 8]);
+  ops.discardWorkout(db, repeat2.id);
+
+  // Template with 0 reps (no target) keeps targetReps null when repeated.
+  const noTarget = ops.createTemplate(db, 'Open', [{ exerciseId: exerciseId(db, 'Bench Press'), sets: [{ type: 'normal', weight: 60, reps: 0 }] }]);
+  const openRun = ops.startWorkout(db, { templateId: noTarget });
+  ops.correctSet(db, ops.getWorkout(db, openRun).exercises[0].sets[0].id, { reps: 9, completed: true });
+  ops.finishWorkout(db, openRun);
+  const openRepeat = ops.getWorkout(db, ops.startWorkout(db, { templateId: noTarget, numbers: 'last' }));
+  assert.equal(openRepeat.exercises[0].sets[0].targetReps, null);
+  ops.discardWorkout(db, openRepeat.id);
+
+  // Workout NOT from a template uses previous session's logged reps as target reps.
+  const fresh = ops.startWorkout(db);
+  const ex = ops.addExercise(db, fresh, exerciseId(db, 'Bench Press'));
+  ops.addSet(db, ex, { weight: 70, reps: 9, completed: true });
+  ops.addSet(db, ex, { weight: 70, reps: 6, completed: true });
+  ops.finishWorkout(db, fresh);
+  const repeatFresh = ops.getWorkout(db, ops.startWorkout(db, { fromWorkoutId: fresh }));
+  assert.equal(repeatFresh.templateId, null);
+  assert.deepEqual(repeatFresh.exercises[0].sets.map((s) => s.targetReps), [9, 6]);
+  ops.discardWorkout(db, repeatFresh.id);
+
+  // Deleting the template detaches its workouts so repeating falls back to previous logged reps.
+  ops.deleteTemplate(db, pushA);
+  const detached = ops.getWorkout(db, ops.startWorkout(db, { fromWorkoutId: fromTpl }));
+  assert.equal(detached.templateId, null);
+  assert.deepEqual(detached.exercises[0].sets.map((s) => s.targetReps), [10, 7, 5]);
 });
