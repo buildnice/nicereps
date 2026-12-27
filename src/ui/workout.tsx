@@ -3,8 +3,9 @@ import { router, useFocusEffect } from 'expo-router';
 import { type Ref, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, type TextProps, BackHandler, Platform, Image, Keyboard, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, useWindowDimensions, Vibration, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, { Easing, Extrapolation, interpolate, interpolateColor, Keyframe, LayoutAnimationConfig, ReduceMotion, type SharedValue, useAnimatedReaction, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withSequence, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, Extrapolation, FadeIn, FadeOut, interpolate, interpolateColor, Keyframe, LayoutAnimationConfig, ReduceMotion, type SharedValue, useAnimatedReaction, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { ArrowCounterClockwiseIcon } from 'phosphor-react-native/src/icons/ArrowCounterClockwise';
 import { ArrowDownIcon } from 'phosphor-react-native/src/icons/ArrowDown';
 import { ArrowUpIcon } from 'phosphor-react-native/src/icons/ArrowUp';
 import { CaretDownIcon } from 'phosphor-react-native/src/icons/CaretDown';
@@ -13,16 +14,23 @@ import { CaretRightIcon } from 'phosphor-react-native/src/icons/CaretRight';
 import { CheckIcon } from 'phosphor-react-native/src/icons/Check';
 import { CopyIcon } from 'phosphor-react-native/src/icons/Copy';
 import { DotsThreeVerticalIcon } from 'phosphor-react-native/src/icons/DotsThreeVertical';
+import { PauseIcon } from 'phosphor-react-native/src/icons/Pause';
 import { PencilSimpleIcon } from 'phosphor-react-native/src/icons/PencilSimple';
+import { PlayIcon } from 'phosphor-react-native/src/icons/Play';
 import { PlusIcon } from 'phosphor-react-native/src/icons/Plus';
+import { TimerIcon } from 'phosphor-react-native/src/icons/Timer';
 import { TrashIcon } from 'phosphor-react-native/src/icons/Trash';
 import { XIcon } from 'phosphor-react-native/src/icons/X';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { Mode, Role, SetFields, SetType } from '@/data/queries';
-import { addDays, advance, convert, digitClock, localDate, digitSeconds, intervalPhases, modes, optionalFields, pace, phaseAt, phaseEnds, shownFields, supersetBlocks, timeDigits, unusual, type OptionalField } from '@/domain/rules';
+import type { Mode, Role, SetFields, SetType, WeightUnit } from '@/data/queries';
+import { workoutDelta } from '@/domain/analytics';
+import { formatIntensity, parseIntensity, quickStep, type IntensityScale } from '@/domain/calculators';
+import { libraryFacets, searchLibrary, setExerciseRest, type EquipmentGroup } from '@/domain/library';
+import { addDays, advance, convert, digitClock, localDate, digitSeconds, intervalPhases, modes, optionalFields, pace, phaseAt, phaseEnds, shownFields, supersetBlocks, timeDigits, unusual, wholeIn, type OptionalField } from '@/domain/rules';
 import * as measures from '@/domain/measurements';
-import { equipment, loadPlates, type Kit } from '@/domain/plates';
+import { loadPlates, type Kit } from '@/domain/plates';
+import { applyWarmups, generateWarmups, warmupSchemes, type WarmupScheme, type WarmupSet } from '@/domain/warmups';
 import * as ops from '@/domain/workouts';
 import { backup } from '@/platform/data';
 import { syncHealth } from '@/platform/health';
@@ -36,17 +44,22 @@ import { MusclesWorked, Tiles } from './detail';
 import { dayLabel, parseDate, Row, useNow } from './home';
 import { parse, type Draft } from './draft';
 import { Keypad, styles as sheet } from './keypad';
-import { EASE_OUT, EASE_SHEET, ENTER_DOCK, ENTER_EXPAND, EXIT_COLLAPSE, EXIT_DOCK, hapticMedium, hapticSelection, hapticSuccess, LAYOUT_ROW, project, rubberband } from './motion';
+import { EASE_OUT, EASE_SHEET, ENTER_DOCK, ENTER_EXPAND, EXIT_COLLAPSE, EXIT_DOCK, hapticLight, hapticMedium, hapticSelection, hapticSuccess, LAYOUT_ROW, project, rubberband } from './motion';
+import { PlateVisual } from './plate-visual';
 import { BottomSheet, CLOSE_MS, OPEN_MS } from './sheet';
 import { clock, describeSet, Digits, Icon, inUnit, noteInput, radius, space, Tap, touch, Txt, type, useColors, usePrototype } from './theme';
 
 type LoggedSet = SetFields & { id: string };
 export type Field = 'weight' | 'reps' | 'duration' | 'distance' | 'recovery' | 'rounds' | 'targetRpe' | 'rpe' | 'rest';
-type Editable = Field | 'bodyWeight' | 'bar';
+type Editable = Field | 'bodyWeight' | 'bar' | 'exerciseRest';
 type Edit = Draft & { set: string; title: string; field: Editable; error?: string };
+type StopwatchState = { exerciseId: string; exerciseName: string; running: boolean; startedAt: number | null; accumulatedMs: number };
 
 export const decimals: Editable[] = ['weight', 'distance', 'targetRpe', 'rpe', 'bodyWeight', 'bar'];
-export const timeFields: Editable[] = ['duration', 'recovery', 'rest'];
+export const timeFields: Editable[] = ['duration', 'recovery', 'rest', 'exerciseRest'];
+const capitalize = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+const fieldLabel = (field: OptionalField, scale: IntensityScale): string =>
+  scale === 'rir' ? (field === 'targetRpe' ? 'Target RIR' : field === 'rpe' ? 'RIR' : fieldNames[field]) : fieldNames[field];
 export const entered = (field: Field, text: string) => (timeFields.includes(field) ? digitSeconds(text) : parse(text));
 export const fieldText = (field: Field, value: number | null | undefined) => (value == null ? '' : timeFields.includes(field) ? clock(value) : String(value));
 export const typed = (field: Field, text: string) => (timeFields.includes(field) ? fieldText(field, digitSeconds(text)) : text);
@@ -71,7 +84,7 @@ export const modeNames: Record<Mode, string> = { reps: 'Weight × reps', duratio
 const muscles = [...new Set(Object.values(catalog).flatMap((e) => [...e.primary, ...e.secondary]))].sort();
 const nextRole = { none: 'primary', primary: 'secondary', secondary: 'none' } as const;
 
-export const nextType: Record<SetType, SetType> = { normal: 'warm-up', 'warm-up': 'drop', drop: 'normal' };
+export const nextType: Record<SetType, SetType> = { normal: 'warm-up', 'warm-up': 'drop', drop: 'failure', failure: 'normal' };
 
 type WorkoutProps = { id: string; hidden: boolean; onMinimise: () => void; onExit: () => void };
 
@@ -190,6 +203,187 @@ function TimerCard({ timer, onChange, onEdit }: { timer: Timer; onChange: (timer
   );
 }
 
+function StopwatchCard({
+  stopwatch,
+  compact,
+  onToggle,
+  onReset,
+  onLog,
+  onClose,
+  onOpen,
+}: {
+  stopwatch: StopwatchState;
+  compact?: boolean;
+  onToggle: () => void;
+  onReset: () => void;
+  onLog: (seconds: number) => void;
+  onClose: () => void;
+  onOpen?: () => void;
+}) {
+  const c = useColors();
+  const reduce = useReducedMotion();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!stopwatch.running) return;
+    const id = setInterval(() => setNow(Date.now()), 250);
+    const sub = AppState.addEventListener('change', (state) => state === 'active' && setNow(Date.now()));
+    return () => {
+      clearInterval(id);
+      sub.remove();
+    };
+  }, [stopwatch.running]);
+  const elapsedMs =
+    stopwatch.accumulatedMs +
+    (stopwatch.running && stopwatch.startedAt != null ? Math.max(0, now - stopwatch.startedAt) : 0);
+  const seconds = Math.floor(elapsedMs / 1000);
+  const canLog = seconds > 0;
+  const canReset = elapsedMs > 0;
+
+  return (
+    <Animated.View
+      entering={reduce ? undefined : FadeIn.duration(160)}
+      exiting={reduce ? undefined : FadeOut.duration(160)}
+      style={[
+        styles.stopwatch,
+        compact && styles.stopwatchDocked,
+        { backgroundColor: c.raised, borderColor: c.line },
+      ]}
+    >
+      <View style={styles.stopwatchHead}>
+        {compact && onOpen ? (
+          <Tap accessibilityLabel={`Open ${stopwatch.exerciseName}`} onPress={onOpen} style={{ flex: 1, minHeight: 28 }}>
+            <Txt variant="caps" tone="muted" numberOfLines={1}>
+              {stopwatch.exerciseName} · {stopwatch.running ? 'Stopwatch' : 'Paused'}
+            </Txt>
+          </Tap>
+        ) : (
+          <Txt variant="caps" tone="muted" style={{ flex: 1 }}>
+            Stopwatch · {stopwatch.running ? 'Running' : 'Paused'}
+          </Txt>
+        )}
+        <Tap accessibilityLabel="Close stopwatch" onPress={onClose} style={styles.compactClose}>
+          <Icon of={XIcon} size="s" tone="muted" />
+        </Tap>
+      </View>
+      <View style={styles.stopwatchBody}>
+        <Digits text={clock(seconds)} variant="display" color={c.text} accessibilityLiveRegion="none" />
+        <View style={styles.stopwatchControls}>
+          <Tap
+            accessibilityLabel={stopwatch.running ? 'Pause stopwatch' : 'Resume stopwatch'}
+            onPress={onToggle}
+            style={[styles.stopwatchBtn, { backgroundColor: c.surface, borderColor: c.line }]}
+          >
+            <Icon of={stopwatch.running ? PauseIcon : PlayIcon} size="s" />
+            <Txt variant="label">{stopwatch.running ? 'Pause' : 'Resume'}</Txt>
+          </Tap>
+          <Tap
+            accessibilityLabel="Reset stopwatch"
+            disabled={!canReset}
+            onPress={onReset}
+            style={[styles.stopwatchIconBtn, { backgroundColor: c.surface, borderColor: c.line }, !canReset && { opacity: 0.4 }]}
+          >
+            <Icon of={ArrowCounterClockwiseIcon} size="s" tone="muted" />
+          </Tap>
+          <Tap
+            accessibilityLabel={canLog ? `Log ${clock(seconds)} to set` : 'Log to set'}
+            disabled={!canLog}
+            onPress={() => onLog(seconds)}
+            style={[styles.stopwatchLogBtn, { backgroundColor: c.accent }, !canLog && { opacity: 0.4 }]}
+          >
+            <Txt variant="label" tone="onAccent">Log to set</Txt>
+          </Tap>
+        </View>
+      </View>
+    </Animated.View>
+  );
+}
+
+function WarmupPanel({
+  workingWeight,
+  unit,
+  kit,
+  onApply,
+  onClose,
+}: {
+  workingWeight: number;
+  unit: WeightUnit;
+  kit?: Kit;
+  onApply: (plan: WarmupSet[]) => void;
+  onClose: () => void;
+}) {
+  const c = useColors();
+  const reduce = useReducedMotion();
+  const [scheme, setScheme] = useState<WarmupScheme>(() => {
+    const saved = readSetting('warmupScheme');
+    return saved === 'quick' || saved === 'standard' || saved === 'heavy' ? saved : 'standard';
+  });
+  const plan = useMemo(
+    () => (workingWeight > 0 ? generateWarmups(workingWeight, unit, { kit, scheme }) : []),
+    [workingWeight, unit, kit, scheme],
+  );
+
+  return (
+    <Animated.View
+      entering={reduce ? undefined : FadeIn.duration(160)}
+      style={[styles.warmupCard, { backgroundColor: c.raised, borderColor: c.line }]}
+    >
+      <View style={styles.stopwatchHead}>
+        <Txt variant="caps" tone="muted" style={{ flex: 1 }}>
+          Warm-up sets{workingWeight > 0 ? ` · ${workingWeight} ${unit}` : ''}
+        </Txt>
+        <Tap accessibilityLabel="Close warm-up sets" onPress={onClose} style={styles.compactClose}>
+          <Icon of={XIcon} size="s" tone="muted" />
+        </Tap>
+      </View>
+      <View accessibilityRole="radiogroup" accessibilityLabel="Warm-up scheme" style={styles.warmupChips}>
+        {(['quick', 'standard', 'heavy'] as const).map((s) => (
+          <Chip key={s} label={warmupSchemes[s].label} selected={scheme === s} onPress={() => setScheme(s)} />
+        ))}
+      </View>
+      {workingWeight <= 0 ? (
+        <Txt variant="meta" tone="muted">Enter a working set weight first</Txt>
+      ) : plan.length === 0 ? (
+        <Txt variant="meta" tone="muted">
+          Working weight is too light for warm-up steps{kit ? ` above the ${kit.bar} ${unit} bar` : ''}.
+        </Txt>
+      ) : (
+        <>
+          <View style={[styles.group, { backgroundColor: c.line, marginTop: 0 }]}>
+            {plan.map((w, i) => (
+              <View key={`${w.weight}-${w.reps}-${i}`} style={[styles.warmupRow, { backgroundColor: c.surface }]}>
+                <View style={{ flex: 1 }}>
+                  <Txt variant="label">
+                    <Txt variant="small" tone="muted" style={{ fontWeight: '700' }}>W{i + 1}  </Txt>
+                    {w.weight} {w.unit} × {w.reps}
+                  </Txt>
+                  {w.plates !== null && (
+                    <Txt variant="small" tone="muted">
+                      {w.plates.length ? `Per side ${w.plates.join(' · ')}` : 'Bar only'}
+                    </Txt>
+                  )}
+                </View>
+                <Txt variant="meta" tone="muted">{w.pct}%</Txt>
+              </View>
+            ))}
+          </View>
+          <Tap
+            accessibilityLabel={`Add ${plan.length} warm-up ${plan.length === 1 ? 'set' : 'sets'}`}
+            onPress={() => {
+              hapticLight();
+              onApply(plan);
+            }}
+            style={[styles.warmupApply, { backgroundColor: c.accent }]}
+          >
+            <Txt variant="label" tone="onAccent">
+              Add {plan.length} warm-up {plan.length === 1 ? 'set' : 'sets'}
+            </Txt>
+          </Tap>
+        </>
+      )}
+    </Animated.View>
+  );
+}
+
 export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
   const c = useColors();
   const insets = useSafeAreaInsets();
@@ -213,8 +407,21 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
     setVisit((v) => v + 1);
   }, [id]);
   useFocusEffect(reload);
-  const { units } = usePrototype();
-  const exercises = supersetBlocks(workout.exercises).flat().map((e) => ({ ...e, sets: e.sets.map((s) => ({ ...inUnit(s, units), pace: s.distance && s.duration ? pace(s.duration, s.distance, s.distanceUnit, units.distance) : null })) }));
+  const { units, intensityScale } = usePrototype();
+  const exercises = useMemo(
+    () =>
+      supersetBlocks(workout.exercises)
+        .flat()
+        .map((e) => ({
+          ...e,
+          sets: e.sets.map((s) => ({
+            ...inUnit(s, units),
+            pace: s.distance && s.duration ? pace(s.duration, s.distance, s.distanceUnit, units.distance) : null,
+          })),
+        })),
+    [workout.exercises, units],
+  );
+  const excludeIds = useMemo(() => exercises.map((e) => e.exerciseId), [exercises]);
   const [open, setOpen] = useState<string | null>(exercises[0]?.id ?? null);
   const advancing = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [arrived, setArrived] = useState<string | null>(null);
@@ -223,6 +430,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
     setOpen(exercise);
     setEdit(null);
     setMenu(null);
+    setWarming(null);
     setNotingAll(null);
     setNotingThis(null);
   };
@@ -232,18 +440,20 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
     const saved: Timer | null = JSON.parse(readSetting('timer') || 'null');
     return saved?.workout === id ? saved : null;
   });
+  const [stopwatch, setStopwatch] = useState<StopwatchState | null>(null);
   const [adding, setAdding] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [deleted, setDeleted] = useState<ops.DeletedSet | null>(null);
   const [howTo, setHowTo] = useState<string | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
+  const [warming, setWarming] = useState<string | null>(null);
   const [copying, setCopying] = useState<string | null>(null);
   const [swapping, setSwapping] = useState<string | null>(null);
   const [notingAll, setNotingAll] = useState<string | null>(null);
   const [notingThis, setNotingThis] = useState<string | null>(null);
   const notes = useRef<Record<string, TextInput | null>>({});
-  const [options, setOptions] = useState<{ id: string; exerciseId: string; name: string; guide: boolean; open: boolean } | null>(null);
+  const [options, setOptions] = useState<{ id: string; exerciseId: string; name: string; mode: Mode; guide: boolean; open: boolean } | null>(null);
   const [flagged, setFlagged] = useState<string[]>([]);
   const placed = useRef<{ y: number; height: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -256,10 +466,16 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
   };
   const close = finished ? exit : onMinimise;
   const openName = exercises.find((x) => x.id === open)?.name;
-  const recent = openName ? ops.history(db, openName, 5, workout) : [];
+  const recent = useMemo(
+    () => (openName && workout.id ? ops.history(db, openName, 5, { date: workout.date, startedAt: workout.startedAt }) : []),
+    [openName, workout.id, workout.date, workout.startedAt],
+  );
   const previous = recent[0];
-  const usual = recent.map((w) => w.exercises.flatMap((x) => x.sets));
-  const up = openName ? ops.suggest(db, openName, workout) : [];
+  const usual = useMemo(() => recent.map((w) => w.exercises.flatMap((x) => x.sets)), [recent]);
+  const up = useMemo(
+    () => (openName && workout.id ? ops.suggest(db, openName, { date: workout.date, startedAt: workout.startedAt }) : []),
+    [openName, workout.id, workout.date, workout.startedAt],
+  );
 
   useEffect(() => {
     if (finished) return;
@@ -349,7 +565,13 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
       else hapticMedium();
     }
     if (!set.completed && !finished) {
-      startTimer(exercise.name, [{ label: 'Rest', seconds: set.rest ?? exercise.rest }], set.id);
+      const idx = exercise.sets.findIndex((s) => s.id === set.id);
+      const nextSet = idx >= 0 ? exercise.sets[idx + 1] : undefined;
+      const skipForDrop = readSetting('autoSkipDropRest') === '1' && nextSet?.type === 'drop' && !nextSet.completed;
+      const restSeconds = set.rest ?? exercise.rest;
+      if (!skipForDrop && restSeconds > 0) {
+        startTimer(exercise.name, [{ label: 'Rest', seconds: restSeconds }], set.id);
+      }
       const to = advance(exercises.map((x) => ({ ...x, sets: x.sets.map((s) => (s.id === set.id ? { ...s, completed: true } : s)) })), exercise.id);
       if (to !== exercise.id) {
         advancing.current = setTimeout(() => {
@@ -374,11 +596,59 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
   }
   const bodyWeight = kgOn == null ? null : convert(kgOn, 'kg', units.weight);
   const prs = useMemo(() => ops.prSets(db, workout), [workout]);
-  const startEdit = (title: string, set: LoggedSet, field: Exclude<Editable, 'bar'>) => {
+  const startEdit = (title: string, set: LoggedSet, field: Exclude<Editable, 'bar' | 'exerciseRest'>) => {
     Keyboard.dismiss();
     clearTimeout(advancing.current);
     if (field === 'bodyWeight') return setEdit({ set: set.id, title: 'Body weight', field, text: String(bodyWeight ?? ''), fresh: true });
+    if (field === 'targetRpe' || field === 'rpe') {
+      const raw = set[field];
+      return setEdit({
+        set: set.id,
+        title: `${fieldLabel(field, intensityScale)} · ${title}`,
+        field,
+        text: raw == null ? '' : formatIntensity(raw, intensityScale),
+        fresh: true,
+      });
+    }
     setEdit({ set: set.id, title, field, text: timeFields.includes(field) ? timeDigits(set[field]) : String(set[field] ?? ''), fresh: true });
+  };
+  const startStopwatch = (exercise: (typeof exercises)[number]) => {
+    hapticLight();
+    setStopwatch((cur) =>
+      cur?.exerciseId === exercise.id
+        ? cur.running
+          ? cur
+          : { ...cur, running: true, startedAt: Date.now() }
+        : { exerciseId: exercise.id, exerciseName: exercise.name, running: true, startedAt: Date.now(), accumulatedMs: 0 },
+    );
+  };
+  const toggleStopwatch = () => {
+    hapticSelection();
+    setStopwatch((cur) => {
+      if (!cur) return null;
+      if (cur.running) {
+        const gained = cur.startedAt != null ? Math.max(0, Date.now() - cur.startedAt) : 0;
+        return { ...cur, running: false, startedAt: null, accumulatedMs: cur.accumulatedMs + gained };
+      }
+      return { ...cur, running: true, startedAt: Date.now() };
+    });
+  };
+  const resetStopwatch = () => {
+    hapticSelection();
+    setStopwatch((cur) => (cur ? { ...cur, running: false, startedAt: null, accumulatedMs: 0 } : null));
+  };
+  const logStopwatch = (seconds: number) => {
+    if (!stopwatch || seconds <= 0) return;
+    const ex = exercises.find((x) => x.id === stopwatch.exerciseId);
+    if (!ex) return setStopwatch(null);
+    const nextSet = ex.sets.find((s) => !s.completed);
+    run(() => {
+      if (nextSet) ops.correctSet(db, nextSet.id, { duration: seconds });
+      else ops.addSet(db, ex.id, { duration: seconds });
+    });
+    hapticLight();
+    AccessibilityInfo.announceForAccessibility(`Logged ${clock(seconds)} to ${ex.name}`);
+    setStopwatch(null);
   };
   // Opens the running rest's set field prefilled with the timer's total, which +30s may have moved off the saved rest; the retime above applies it.
   const editRest = (seconds: number) => {
@@ -438,6 +708,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
     }
     ops.finishWorkout(db, id);
     scheduleTimer(null);
+    setStopwatch(null);
     onExit();
     router.push({ pathname: '/check-in/[id]', params: { id } });
     backup();
@@ -445,6 +716,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
   };
 
   const discard = () => {
+    setStopwatch(null);
     if (finished) {
       ops.deleteWorkout(db, id);
       return onExit();
@@ -457,6 +729,98 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
   const move = (step: number) => run(() => ops.moveWorkout(db, id, addDays(workout.date, step)));
 
   const editing = edit && exercises.flatMap((e) => e.sets).find((s) => s.id === edit.set);
+  const shownExercise = shown
+    ? shown.field === 'bar' || shown.field === 'exerciseRest'
+      ? exercises.find((e) => e.exerciseId === shown.set)
+      : exercises.find((e) => e.sets.some((s) => s.id === shown.set))
+    : undefined;
+  const activeKit = shownExercise ? ops.exerciseKit(db, units.weight, shownExercise) : undefined;
+  const stepField = shown ? (shown.field === 'exerciseRest' ? 'rest' : shown.field) : 'weight';
+  const stepAmount = shown ? quickStep(stepField, units.weight, activeKit) : 1;
+  const stepLabel = shown
+    ? timeFields.includes(shown.field)
+      ? `${stepAmount}s`
+      : shown.field === 'weight' || shown.field === 'bar' || shown.field === 'bodyWeight'
+        ? `${stepAmount} ${units.weight}`
+        : shown.field === 'distance'
+          ? `${stepAmount} ${units.distance}`
+          : String(stepAmount)
+    : undefined;
+
+  const applyDraft = (draft: Draft) => {
+    if (!edit || (!editing && edit.field !== 'bar' && edit.field !== 'exerciseRest')) return false;
+    const field = edit.field;
+    const error =
+      field === 'bar'
+        ? attempt(() => run(() => ops.setBar(db, edit.set, parse(draft.text) ?? null, units.weight)))
+        : field === 'exerciseRest'
+          ? attempt(() => run(() => setExerciseRest(db, edit.set, digitSeconds(draft.text) ?? 0)))
+          : field === 'bodyWeight'
+            ? attempt(() => {
+                const v = parse(draft.text);
+                if (v != null) {
+                  run(() => measures.logBodyWeight(db, v, workout.date));
+                  setKgOn(measures.bodyWeight(db, workout.date));
+                }
+              })
+            : field === 'targetRpe' || field === 'rpe'
+              ? attempt(() => {
+                  const v = parse(draft.text);
+                  update(edit.set, { [field]: v == null ? null : parseIntensity(v, intensityScale) });
+                })
+              : attempt(() => {
+                  const v = entered(field, draft.text);
+                  update(edit.set, {
+                    [field]: field === 'weight' || field === 'reps' ? (v ?? 0) : (v ?? null),
+                    ...(field === 'reps' && { repsEntered: v != null }),
+                    ...(field === 'weight' && { unit: units.weight }),
+                    ...(field === 'distance' && { distanceUnit: units.distance }),
+                  });
+                });
+    setEdit((e) => e && (error ? { ...e, error } : { ...e, ...draft, error: undefined }));
+    if (error) AccessibilityInfo.announceForAccessibility(error);
+    return !error;
+  };
+
+  const handleStep = (direction: -1 | 1) => {
+    if (!edit) return;
+    const field = edit.field;
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    let nextText: string;
+
+    if (timeFields.includes(field)) {
+      const base =
+        editing?.rest == null && edit.text === '' && field === 'rest'
+          ? (shownExercise?.rest ?? 0)
+          : (digitSeconds(edit.text) ?? 0);
+      const maxSec = field === 'exerciseRest' ? 3600 : 99 * 3600 + 59 * 60 + 59;
+      const nextSec = Math.max(0, Math.min(maxSec, base + direction * stepAmount));
+      nextText = nextSec === 0 ? '0' : timeDigits(nextSec);
+    } else if (field === 'rpe' || field === 'targetRpe') {
+      const cur = parse(edit.text);
+      const [min, max, fallback] = intensityScale === 'rir' ? [0, 9, direction > 0 ? 2 : 1] : [1, 10, direction > 0 ? 8 : 7];
+      const nextVal = cur == null ? fallback : Math.min(max, Math.max(min, round2(cur + direction * stepAmount)));
+      nextText = String(nextVal);
+    } else if (field === 'bar') {
+      const cur = parse(edit.text) ?? activeKit?.bar ?? (units.weight === 'kg' ? 20 : 45);
+      const nextVal = Math.max(stepAmount, round2(cur + direction * stepAmount));
+      nextText = String(nextVal);
+    } else if (field === 'bodyWeight') {
+      const cur = parse(edit.text) ?? bodyWeight ?? 0;
+      const nextVal = Math.max(stepAmount, round2(cur + direction * stepAmount));
+      nextText = String(nextVal);
+    } else if (field === 'reps' || field === 'rounds') {
+      const cur = parse(edit.text) ?? 0;
+      const nextVal = Math.max(0, Math.round(cur + direction * stepAmount));
+      nextText = String(nextVal);
+    } else {
+      const cur = parse(edit.text) ?? 0;
+      const nextVal = Math.max(0, round2(cur + direction * stepAmount));
+      nextText = String(nextVal);
+    }
+
+    applyDraft({ text: nextText, fresh: false });
+  };
 
   // The title gets its own row when large text or a narrow screen would break the name mid-word.
   const large = fontScale > 1.3 || windowWidth / fontScale < 360;
@@ -547,6 +911,8 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
         const target = exercise.sets.find((s) => !s.completed);
         const kit = ops.exerciseKit(db, units.weight, exercise);
         const barEdit = edit?.field === 'bar' && edit.set === exercise.exerciseId ? edit : null;
+        const restEdit = edit?.field === 'exerciseRest' && edit.set === exercise.exerciseId ? edit : null;
+        const workingWeight = exercise.sets.find((s) => s.type !== 'warm-up' && s.weight > 0)?.weight ?? 0;
         const phases = !target ? [] : exercise.mode === 'interval' ? intervalPhases(target) : exercise.mode === 'duration' && target.duration ? [{ label: 'Countdown', seconds: target.duration }] : [];
         if (open !== exercise.id) {
           return (
@@ -573,7 +939,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
               <Tap accessibilityLabel={`${exercise.name}, collapse`} onPress={() => show(null)} style={{ flex: 1, justifyContent: 'center' }}>
                 <Txt variant="heading">{exercise.name}</Txt>
               </Tap>
-              <Tap accessibilityLabel={`${exercise.name} options`} accessibilityState={{ expanded: options?.id === exercise.id && options.open }} onPress={() => { setMenu(exercise.id); setOptions({ id: exercise.id, exerciseId: exercise.exerciseId, name: exercise.name, guide: !!guide, open: true }); if (barEdit) setEdit(null); }} style={styles.menu}>
+              <Tap accessibilityLabel={`${exercise.name} options`} accessibilityState={{ expanded: options?.id === exercise.id && options.open }} onPress={() => { setMenu(exercise.id); setOptions({ id: exercise.id, exerciseId: exercise.exerciseId, name: exercise.name, mode: exercise.mode, guide: !!guide, open: true }); if (barEdit || restEdit) setEdit(null); }} style={styles.menu}>
                 <Icon of={DotsThreeVerticalIcon} />
               </Tap>
             </View>
@@ -601,6 +967,40 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
                     </Txt>
                   </Tap>
                 )}
+                {exercise.mode !== 'check' && (
+                  <Tap
+                    accessibilityLabel={`${exercise.name} default rest ${exercise.rest > 0 ? clock(exercise.rest) : 'Off'}, change`}
+                    accessibilityState={{ selected: !!restEdit }}
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      setEdit({ set: exercise.exerciseId, title: `${exercise.name} default rest`, field: 'exerciseRest', text: timeDigits(exercise.rest), fresh: true });
+                    }}
+                    style={[styles.bar, { backgroundColor: c.raised }, restEdit && { borderWidth: 2, borderColor: c.text }]}
+                  >
+                    <Txt variant="label">Default rest</Txt>
+                    <Txt variant="meta" tone="muted">
+                      {restEdit
+                        ? (digitSeconds(restEdit.text) ?? 0) > 0
+                          ? clock(digitSeconds(restEdit.text)!)
+                          : 'Off'
+                        : exercise.rest > 0
+                          ? clock(exercise.rest)
+                          : 'Off'}
+                    </Txt>
+                  </Tap>
+                )}
+                {warming === exercise.id && exercise.mode === 'reps' && (
+                  <WarmupPanel
+                    workingWeight={workingWeight}
+                    unit={units.weight}
+                    kit={kit}
+                    onClose={() => setWarming(null)}
+                    onApply={(plan) => {
+                      run(() => applyWarmups(db, exercise.id, plan, true));
+                      setWarming(null);
+                    }}
+                  />
+                )}
                 {(!!exercise.exerciseNote || notingAll === exercise.id) && (
                   <ExerciseNote key={`${exercise.exerciseId}:${visit}`} exerciseId={exercise.exerciseId} name={exercise.name} note={exercise.exerciseNote} ref={(node) => { notes.current[`Note for every workout:${exercise.id}`] = node; }} onFocus={() => { setEdit(null); setNotingAll(exercise.id); }} save={run} />
                 )}
@@ -616,7 +1016,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
                 )}
                 {swapping === exercise.id && (
                   <ExercisePicker
-                    exclude={exercises.map((x) => x.exerciseId)}
+                    exclude={excludeIds}
                     mode={exercise.mode}
                     create={false}
                     onFocus={() => setEdit(null)}
@@ -679,14 +1079,37 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
               />,
             ])}
             {deleted?.workoutExerciseId === exercise.id && deleted.position >= exercise.sets.length && <Undo onUndo={() => undo(deleted)} />}
+            {!finished && stopwatch?.exerciseId === exercise.id && (
+              <StopwatchCard
+                stopwatch={stopwatch}
+                onToggle={toggleStopwatch}
+                onReset={resetStopwatch}
+                onLog={logStopwatch}
+                onClose={() => setStopwatch(null)}
+              />
+            )}
             <View style={styles.actions}>
               <Tap accessibilityLabel="Add set" onPress={() => run(() => ops.addSet(db, exercise.id))} style={[styles.action, styles.iconAction, { borderColor: c.line }]}>
                 <Icon of={PlusIcon} size="s" tone="muted" />
                 <Txt variant="label" tone="muted">Set</Txt>
               </Tap>
+              {exercise.mode === 'duration' && !finished && (
+                <Tap
+                  accessibilityLabel={`Start ${exercise.name} stopwatch`}
+                  onPress={() => startStopwatch(exercise)}
+                  style={[styles.action, styles.iconAction, { borderColor: c.line }]}
+                >
+                  <Icon of={TimerIcon} size="s" tone="muted" />
+                  <Txt variant="label" tone="muted">Stopwatch</Txt>
+                </Tap>
+              )}
               {phases.length > 0 && !finished && (
-                <Tap accessibilityLabel={`Start ${exercise.name} timer`} onPress={() => startTimer(exercise.name, phases)} style={[styles.action, { borderColor: c.line }]}>
-                  <Txt variant="label" tone="muted">Timer</Txt>
+                <Tap
+                  accessibilityLabel={exercise.mode === 'duration' ? `Start ${exercise.name} countdown` : `Start ${exercise.name} timer`}
+                  onPress={() => startTimer(exercise.name, phases)}
+                  style={[styles.action, { borderColor: c.line }]}
+                >
+                  <Txt variant="label" tone="muted">{exercise.mode === 'duration' ? 'Countdown' : 'Timer'}</Txt>
                 </Tap>
               )}
             </View>
@@ -713,7 +1136,14 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
               )}
               <Tap
                 accessibilityLabel={removing === exercise.id ? `Tap again to remove ${exercise.name}` : `Remove ${exercise.name}`}
-                onPress={() => (removing === exercise.id ? run(() => ops.removeExercise(db, exercise.id)) : setRemoving(exercise.id))}
+                onPress={() => {
+                  if (removing === exercise.id) {
+                    if (stopwatch?.exerciseId === exercise.id) setStopwatch(null);
+                    run(() => ops.removeExercise(db, exercise.id));
+                  } else {
+                    setRemoving(exercise.id);
+                  }
+                }}
                 style={[styles.action, { borderColor: c.line }]}
               >
                 <Txt variant="label" tone="muted">{removing === exercise.id ? 'Confirm' : 'Remove'}</Txt>
@@ -730,7 +1160,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
         <Icon of={PlusIcon} size="s" />
         <Txt variant="label">Add exercise</Txt>
       </Tap>
-      {adding && <ExercisePicker exclude={exercises.map((e) => e.exerciseId)} onPick={addExercise} onFocus={() => setEdit(null)} />}
+      {adding && <ExercisePicker exclude={excludeIds} onPick={addExercise} onFocus={() => setEdit(null)} />}
       {exercises.length > 0 && (
         <Totals key={kgOn} workout={workout} />
       )}
@@ -747,6 +1177,20 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
         onLayout={(event) => setDockHeight(event.nativeEvent.layout.height)}
         style={[styles.dock, { bottom: dockBase }, dockStyle]}
       >
+        {!finished && stopwatch && open !== stopwatch.exerciseId && (
+          <StopwatchCard
+            compact
+            stopwatch={stopwatch}
+            onToggle={toggleStopwatch}
+            onReset={resetStopwatch}
+            onLog={logStopwatch}
+            onClose={() => setStopwatch(null)}
+            onOpen={() => {
+              setArrived(stopwatch.exerciseId);
+              show(stopwatch.exerciseId);
+            }}
+          />
+        )}
         {timer && <TimerCard timer={timer} onChange={setTimer} onEdit={timer.set ? editRest : undefined} />}
         {cta === 'show' && !finished && (
           <Animated.View entering={ENTER_DOCK} exiting={EXIT_DOCK}>
@@ -770,6 +1214,7 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
               {([
                 ['Note for every workout', notingAll, setNotingAll, true],
                 ['Note for this workout', notingThis, setNotingThis, true],
+                ['Warm-up sets', warming, setWarming, options.mode === 'reps'],
                 ['History', null, setHowTo, true],
                 ['How to', howTo, setHowTo, options.guide],
                 ['Copy as custom', copying, setCopying, true],
@@ -807,16 +1252,10 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
             title={edit?.error ?? shown.title}
             decimal={decimals.includes(shown.field)}
             display={timeFields.includes(shown.field) ? digitClock(shown.text) : undefined}
+            stepLabel={stepLabel}
+            onStep={handleStep}
             draft={shown}
-            onChange={(draft) => {
-              if (!edit || (!editing && edit.field !== 'bar')) return false;
-              const field = edit.field;
-              const v = field === 'bodyWeight' || field === 'bar' ? parse(draft.text) : entered(field, draft.text);
-              const error = field === 'bar' ? attempt(() => run(() => ops.setBar(db, edit.set, v ?? null, units.weight))) : field === 'bodyWeight' ? attempt(() => v != null && (run(() => measures.logBodyWeight(db, v, workout.date)), setKgOn(measures.bodyWeight(db, workout.date)))) : attempt(() => update(edit.set, { [field]: field === 'weight' || field === 'reps' ? (v ?? 0) : (v ?? null), ...(field === 'reps' && { repsEntered: v != null }), ...(field === 'weight' && { unit: units.weight }), ...(field === 'distance' && { distanceUnit: units.distance }) }));
-              setEdit((e) => e && (error ? { ...e, error } : { ...e, ...draft, error: undefined }));
-              if (error) AccessibilityInfo.announceForAccessibility(error);
-              return !error;
-            }}
+            onChange={applyDraft}
             onDone={() => setEdit(null)}
           />
         )}
@@ -826,22 +1265,71 @@ export function Workout({ id, hidden, onMinimise, onExit }: WorkoutProps) {
 }
 
 function Totals({ workout }: { workout: ReturnType<typeof ops.getWorkout> }) {
-  'use no memo';
-  const w = ops.workoutSummary(db, workout.id);
+  const { units } = usePrototype();
+  const w = useMemo(() => ops.workoutLiveTotals(db, workout), [workout]);
+  const deltaKey = `${workout.id}:${workout.name}:${workout.date}:${w.volume}:${w.sets}`;
+  const delta = useMemo(() => (deltaKey ? workoutDelta(db, workout.id) : null), [deltaKey, workout.id]);
+  const diff = delta ? wholeIn(delta.volumeDiff, units.weight) : 0;
+  const deltaText = !delta
+    ? null
+    : w.sets === 0
+      ? diff < 0
+        ? `Last ${delta.prevName} · ${Math.abs(diff).toLocaleString('en')} ${units.weight}`
+        : null
+      : diff !== 0
+        ? `${diff > 0 ? '+' : '-'}${Math.abs(diff).toLocaleString('en')} ${units.weight} vs last ${delta.prevName}`
+        : w.volume > 0
+          ? `Even with last ${delta.prevName}`
+          : delta.setsDiff !== 0
+            ? `${delta.setsDiff > 0 ? '+' : '-'}${Math.abs(delta.setsDiff)} set${Math.abs(delta.setsDiff) === 1 ? '' : 's'} vs last ${delta.prevName}`
+            : `Even with last ${delta.prevName}`;
+
   return (
     <>
       <Tiles w={w} />
+      {deltaText && <Txt variant="meta" tone="muted" style={styles.delta}>{deltaText}</Txt>}
       <MusclesWorked muscles={w.muscles} />
     </>
   );
 }
 
+const scopeOptions: ['all' | 'recent' | 'custom', string][] = [
+  ['all', 'All'],
+  ['recent', 'Recent'],
+  ['custom', 'Custom'],
+];
+
 export function ExercisePicker({ exclude, onPick, onFocus, create = true, mode }: { exclude: string[]; onPick: (exerciseId: string) => void; onFocus?: () => void; create?: boolean; mode?: Mode }) {
   const c = useColors();
+  const reduce = useReducedMotion();
   const [query, setQuery] = useState('');
+  const [scope, setScope] = useState<'all' | 'recent' | 'custom'>('all');
+  const [muscle, setMuscle] = useState<string | null>(null);
+  const [equipmentFilter, setEquipmentFilter] = useState<EquipmentGroup | null>(null);
+  const [facetOpen, setFacetOpen] = useState<'muscle' | 'equipment' | null>(null);
   const [copying, setCopying] = useState(false);
   const [from, setFrom] = useState<{ id: string; name: string }>();
-  const found = ops.listExercises(db, query, 51 + exclude.length, copying ? null : mode).filter((x) => copying || !exclude.includes(x.id));
+  const facets = useMemo(() => libraryFacets(db), []);
+  const found = useMemo(
+    () =>
+      searchLibrary(db, {
+        query,
+        muscle,
+        equipment: equipmentFilter,
+        mode: copying ? null : (mode ?? null),
+        scope,
+        exclude: copying ? [] : exclude,
+        limit: 51,
+      }),
+    [query, muscle, equipmentFilter, copying, mode, scope, exclude],
+  );
+  const hasFilters = scope !== 'all' || muscle != null || equipmentFilter != null;
+  const clearFilters = () => {
+    setScope('all');
+    setMuscle(null);
+    setEquipmentFilter(null);
+    setFacetOpen(null);
+  };
 
   return (
     <Animated.View entering={ENTER_EXPAND} style={[styles.card, { backgroundColor: c.surface, paddingVertical: space.xs }]}>
@@ -855,18 +1343,127 @@ export function ExercisePicker({ exclude, onPick, onFocus, create = true, mode }
         autoCorrect={false}
         style={[styles.note, { backgroundColor: c.raised, color: c.text, marginBottom: space.xs }]}
       />
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.filterRow}
+      >
+        {scopeOptions.map(([value, label]) => (
+          <Chip key={value} label={label} selected={scope === value} onPress={() => setScope(value)} />
+        ))}
+        <Tap
+          accessibilityLabel={muscle ? `Muscle filter ${muscle}` : 'Filter by muscle'}
+          accessibilityState={{ expanded: facetOpen === 'muscle', selected: muscle != null }}
+          onPress={() => setFacetOpen((f) => (f === 'muscle' ? null : 'muscle'))}
+          style={[
+            styles.filterChip,
+            { backgroundColor: muscle ? c.accent : c.raised },
+            facetOpen === 'muscle' && !muscle && { borderWidth: 1, borderColor: c.text },
+          ]}
+        >
+          <Txt variant="label" tone={muscle ? 'onAccent' : 'muted'}>
+            {muscle ? capitalize(muscle) : 'Muscle'}
+          </Txt>
+          <Icon of={facetOpen === 'muscle' ? CaretDownIcon : CaretRightIcon} size="s" tone={muscle ? 'onAccent' : 'muted'} />
+        </Tap>
+        <Tap
+          accessibilityLabel={equipmentFilter ? `Equipment filter ${equipmentFilter}` : 'Filter by equipment'}
+          accessibilityState={{ expanded: facetOpen === 'equipment', selected: equipmentFilter != null }}
+          onPress={() => setFacetOpen((f) => (f === 'equipment' ? null : 'equipment'))}
+          style={[
+            styles.filterChip,
+            { backgroundColor: equipmentFilter ? c.accent : c.raised },
+            facetOpen === 'equipment' && !equipmentFilter && { borderWidth: 1, borderColor: c.text },
+          ]}
+        >
+          <Txt variant="label" tone={equipmentFilter ? 'onAccent' : 'muted'}>
+            {equipmentFilter ? capitalize(equipmentFilter) : 'Equipment'}
+          </Txt>
+          <Icon of={facetOpen === 'equipment' ? CaretDownIcon : CaretRightIcon} size="s" tone={equipmentFilter ? 'onAccent' : 'muted'} />
+        </Tap>
+        {hasFilters && (
+          <Tap
+            accessibilityLabel="Clear exercise filters"
+            onPress={clearFilters}
+            style={[styles.filterChip, { borderWidth: 1, borderColor: c.line }]}
+          >
+            <Txt variant="label" tone="muted">Clear</Txt>
+          </Tap>
+        )}
+      </ScrollView>
+      {facetOpen === 'muscle' && (
+        <Animated.View entering={reduce ? undefined : FadeIn.duration(160)}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.filterRow}
+          >
+            <Chip label="Any muscle" selected={muscle === null} onPress={() => { setMuscle(null); setFacetOpen(null); }} />
+            {facets.muscles.map((m) => (
+              <Chip
+                key={m}
+                label={capitalize(m)}
+                selected={muscle === m}
+                onPress={() => {
+                  setMuscle((cur) => (cur === m ? null : m));
+                  setFacetOpen(null);
+                }}
+              />
+            ))}
+          </ScrollView>
+        </Animated.View>
+      )}
+      {facetOpen === 'equipment' && (
+        <Animated.View entering={reduce ? undefined : FadeIn.duration(160)}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.filterRow}
+          >
+            <Chip label="Any equipment" selected={equipmentFilter === null} onPress={() => { setEquipmentFilter(null); setFacetOpen(null); }} />
+            {facets.equipment.map((eq) => (
+              <Chip
+                key={eq}
+                label={capitalize(eq)}
+                selected={equipmentFilter === eq}
+                onPress={() => {
+                  setEquipmentFilter((cur) => (cur === eq ? null : eq));
+                  setFacetOpen(null);
+                }}
+              />
+            ))}
+          </ScrollView>
+        </Animated.View>
+      )}
       {copying && <Txt variant="meta" tone="muted" style={{ marginBottom: space.xs }}>Tap the exercise to start from.</Txt>}
       {found
         .slice(0, 50)
-        .map((x) => (
-          <Row
-            key={x.id}
-            title={x.name}
-            meta={[modeNames[x.mode], equipment(x.source, x.equipment) ?? (x.source && 'catalog'), !x.source && 'custom'].filter(Boolean).join(' · ')}
-            icon={copying ? CopyIcon : PlusIcon}
-            onPress={() => (copying ? (setFrom(x), setCopying(false)) : onPick(x.id))}
-          />
-        ))}
+        .map((x) => {
+          const musclesText = x.primary.length ? x.primary.slice(0, 2).join(', ') : null;
+          const eqText = x.equipment ?? (x.source ? 'catalog' : 'custom');
+          const usedText = x.uses > 0 ? (x.uses === 1 ? 'used once' : `used ${x.uses}×`) : null;
+          const meta = [
+            modeNames[x.mode],
+            musclesText,
+            eqText,
+            !x.source && x.equipment ? 'custom' : null,
+            usedText,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          return (
+            <Row
+              key={x.id}
+              title={x.name}
+              meta={meta}
+              icon={copying ? CopyIcon : PlusIcon}
+              onPress={() => (copying ? (setFrom(x), setCopying(false)) : onPick(x.id))}
+            />
+          );
+        })}
       {(found.length > 50 || !found.length) && (
         <Txt variant="meta" tone="muted" style={{ marginTop: space.s }}>
           {found.length ? 'Showing the first 50. Keep typing to narrow.' : create ? 'No match. Create it below.' : 'No match.'}
@@ -1014,7 +1611,7 @@ type SetRowProps = {
   onComplete: () => void;
   onChange: (patch: Partial<LoggedSet>) => void;
   editing: Edit | null;
-  onEdit: (field: Exclude<Editable, 'bar'> | null) => void;
+  onEdit: (field: Exclude<Editable, 'bar' | 'exerciseRest'> | null) => void;
   onReveal: (bottom: number) => void;
   bodyWeight?: number | null;
   kit?: Kit;
@@ -1037,7 +1634,13 @@ const needReps = 'Enter reps to complete this set, 0 if none';
 export const fieldNames: Record<OptionalField, string> = { targetRpe: 'Target RPE', rpe: 'RPE', rest: 'Rest', comment: 'Comment', plates: 'Plates' };
 
 export const setLabel = (sets: { type: string }[], j: number) =>
-  sets[j].type === 'warm-up' ? 'W' : sets[j].type === 'drop' ? 'D' : String(sets.slice(0, j + 1).filter((x) => x.type === 'normal').length);
+  sets[j].type === 'warm-up'
+    ? 'W'
+    : sets[j].type === 'drop'
+      ? 'D'
+      : sets[j].type === 'failure'
+        ? 'F'
+        : String(sets.slice(0, j + 1).filter((x) => x.type === 'normal').length);
 
 function Undo({ onUndo }: { onUndo: () => void }) {
   return (
@@ -1059,10 +1662,11 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
     return () => cancelAnimationFrame(id);
   }, [editingField, onReveal]);
   const c = useColors();
-  const { units } = usePrototype();
+  const { units, intensityScale } = usePrototype();
   const speed = mode === 'distance' ? set.pace : null;
   const visible = shownFields(set);
   const [picking, setPicking] = useState(false);
+  const [showPlateDiagram, setShowPlateDiagram] = useState(false);
   const insets = useSafeAreaInsets();
   const pick = () => {
     onEdit(null);
@@ -1143,16 +1747,40 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
     x.set(reduce ? 0 : withTiming(0, { duration: 180, easing: EASE_OUT }));
     run();
   };
-  const shown = (field: Field) => (editing?.field === field ? typed(field, editing.text) : fieldText(field, set[field]));
+  const shown = (field: Field) => {
+    if (editing?.field === field) return typed(field, editing.text);
+    if (field === 'targetRpe' || field === 'rpe') {
+      const raw = set[field];
+      return raw == null ? '' : formatIntensity(raw, intensityScale);
+    }
+    return fieldText(field, set[field]);
+  };
   const active = (field: Editable) => editing?.field === field && { borderWidth: 2, borderColor: ink || c.text };
   const highlight = (field: Field) => editing?.field === field && editing.fresh && (ink ? { backgroundColor: ink } : { backgroundColor: c.line });
+  const hasRepRange = !!(set.targetReps && set.targetRepsMax && set.targetRepsMax > set.targetReps);
   const target = (field: Field) =>
-    editing?.field === field ? null : field === 'reps' && !set.repsEntered && !set.completed ? String(set.targetReps ?? 0) : field === 'weight' && !set.weight && bodyWeight !== undefined ? 'BW' : null;
+    editing?.field === field
+      ? null
+      : field === 'reps' && !set.repsEntered && !set.completed
+        ? hasRepRange
+          ? `${set.targetReps}–${set.targetRepsMax}`
+          : String(set.targetReps ?? 0)
+        : field === 'weight' && !set.weight && bodyWeight !== undefined
+          ? 'BW'
+          : null;
+  const targetSpoken = (field: Field) => {
+    const t = target(field);
+    if (!t) return '';
+    if (field === 'weight') return ', body weight only';
+    if (hasRepRange) return `, target ${set.targetReps} to ${set.targetRepsMax}`;
+    return set.targetReps ? `, target ${t}` : ', not entered';
+  };
   const cycle = () => onChange({ type: nextType[set.type] });
   const copy = (p: SetFields) => {
     onEdit(null);
     onChange(Object.fromEntries(modeFields[mode].flatMap(([f]) => (f === 'weight' ? ['weight', 'unit'] : f === 'distance' ? ['distance', 'distanceUnit'] : [f]).map((k) => [k, p[k as keyof SetFields]]))));
   };
+  const restPlaceholder = defaultRest > 0 ? clock(defaultRest) : 'Off';
 
   return (
     <Animated.View layout={LAYOUT_ROW} style={{ overflow: 'hidden' }}>
@@ -1184,7 +1812,7 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
               {modeFields[mode].map(([field, fieldUnit], i, all) => (
                 <Tap
                   key={field}
-                  accessibilityLabel={`Set ${n} ${field}, ${shown(field) || 0}${target(field) ? `, ${field === 'weight' ? 'body weight only' : set.targetReps ? `target ${target(field)}` : 'not entered'}` : ''}`}
+                  accessibilityLabel={`Set ${n} ${field}, ${shown(field) || 0}${targetSpoken(field)}`}
                   ref={(node) => { fields.current[field] = node; }}
                   accessibilityState={{ selected: editing?.field === field }}
                   onPress={() => onEdit(field)}
@@ -1227,9 +1855,19 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
                 </Animated.View>
               ))}
               {plates && (
-                <View style={[styles.prev, { justifyContent: 'center' }]}>
-                  <Ink fill={fill} at={0.2} from={c.muted} to={soft} variant="small" accessibilityLabel={plates.replaceAll(' · ', ', ')}>{plates}</Ink>
-                </View>
+                <Tap
+                  accessibilityLabel={`${plates.replaceAll(' · ', ', ')}, ${showPlateDiagram ? 'hide' : 'show'} plate diagram`}
+                  accessibilityState={{ expanded: showPlateDiagram }}
+                  onPress={() => {
+                    hapticSelection();
+                    setShowPlateDiagram((v) => !v);
+                  }}
+                  hitSlop={8}
+                  style={[styles.prev, styles.platesToggle]}
+                >
+                  <Ink fill={fill} at={0.2} from={c.muted} to={soft} variant="small">{plates}</Ink>
+                  <Icon of={showPlateDiagram ? CaretDownIcon : CaretRightIcon} size="s" tone={set.completed ? 'bg' : 'faint'} style={set.completed ? { opacity: 0.6 } : undefined} />
+                </Tap>
               )}
               {bodyWeight !== undefined && (
                 <Tap
@@ -1256,23 +1894,40 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
             <Ink fill={fill} at={0.2} from={c.muted} to={soft} variant="meta" style={{ paddingLeft: space.s, paddingBottom: space.s }}>Pace {clock(speed)} /{units.distance}</Ink>
           )}
         </View>
+        {showPlateDiagram && load && kit && (
+          <Animated.View
+            entering={reduce ? undefined : FadeIn.duration(160)}
+            style={[styles.plateCard, { backgroundColor: c.bg, borderColor: c.line }]}
+          >
+            <PlateVisual
+              bar={kit.bar}
+              plates={load.side}
+              unit={units.weight}
+              loadedWeight={load.weight}
+              targetWeight={weight}
+            />
+          </Animated.View>
+        )}
         {visible.some((f) => f !== 'plates' && f !== 'comment') && (
           <View style={[styles.group, { backgroundColor: c.line }]}>
-            {visible.filter((f) => f !== 'plates' && f !== 'comment').map((field) => (
-              <Tap
-                key={field}
-                accessibilityLabel={`Set ${n} ${fieldNames[field]}, ${shown(field) || (field === 'rest' ? clock(defaultRest) : 'empty')}`}
-                ref={(node) => { fields.current[field] = node; }}
-                accessibilityState={{ selected: editing?.field === field }}
-                onPress={() => onEdit(field)}
-                style={[styles.option, styles.inline, { backgroundColor: c.raised }, editing?.field === field && { borderColor: c.text }]}
-              >
-                <Txt variant="label" tone="muted">{fieldNames[field]}</Txt>
-                <Txt variant="value" style={[{ color: shown(field) ? c.text : c.faint }, highlight(field)]}>
-                  {shown(field) || (field === 'rest' ? clock(defaultRest) : '–')}
-                </Txt>
-              </Tap>
-            ))}
+            {visible.filter((f) => f !== 'plates' && f !== 'comment').map((field) => {
+              const name = fieldLabel(field, intensityScale);
+              return (
+                <Tap
+                  key={field}
+                  accessibilityLabel={`Set ${n} ${name}, ${shown(field) || (field === 'rest' ? restPlaceholder : 'empty')}`}
+                  ref={(node) => { fields.current[field] = node; }}
+                  accessibilityState={{ selected: editing?.field === field }}
+                  onPress={() => onEdit(field)}
+                  style={[styles.option, styles.inline, { backgroundColor: c.raised }, editing?.field === field && { borderColor: c.text }]}
+                >
+                  <Txt variant="label" tone="muted">{name}</Txt>
+                  <Txt variant="value" style={[{ color: shown(field) ? c.text : c.faint }, highlight(field)]}>
+                    {shown(field) || (field === 'rest' ? restPlaceholder : '–')}
+                  </Txt>
+                </Tap>
+              );
+            })}
           </View>
         )}
         {visible.includes('comment') && (
@@ -1301,16 +1956,17 @@ function SetRow({ label, n, set, pr, prev, mode, defaultRest, next, onDelete, on
           <View style={[styles.group, { backgroundColor: c.line, marginTop: 0 }]}>
             {optionalFields.filter((f) => f !== 'plates' || kit).map((field) => {
               const on = visible.includes(field);
+              const name = fieldLabel(field, intensityScale);
               return (
                 <Tap
                   key={field}
                   accessibilityRole="switch"
-                  accessibilityLabel={`Set ${n} ${fieldNames[field]}`}
+                  accessibilityLabel={`Set ${n} ${name}`}
                   accessibilityState={{ checked: on }}
                   onPress={() => toggle(field)}
                   style={[styles.option, { backgroundColor: c.surface }]}
                 >
-                  <Txt variant="label" tone={on ? undefined : 'muted'}>{fieldNames[field]}</Txt>
+                  <Txt variant="label" tone={on ? undefined : 'muted'}>{name}</Txt>
                   <View style={[styles.toggle, { backgroundColor: on ? c.accent : c.raised }]}>
                     <Txt variant="small" tone={on ? 'onAccent' : 'muted'} style={{ fontWeight: '700' }}>{on ? 'Show' : 'Hide'}</Txt>
                   </View>
@@ -1342,12 +1998,14 @@ const styles = StyleSheet.create({
   swipeAction: { flex: 1, alignItems: 'center', borderRadius: radius.s },
   notes: { flexDirection: 'row', flexWrap: 'wrap', marginTop: -space.s, paddingBottom: space.xs },
   bodyWeight: { paddingLeft: space.s, borderRadius: radius.s },
+  platesToggle: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
+  plateCard: { borderRadius: radius.s, borderWidth: StyleSheet.hairlineWidth, padding: space.m, marginTop: space.xs },
   badge: { borderRadius: radius.pill, paddingHorizontal: space.s, paddingVertical: 2 },
   prHalo: { position: 'absolute', top: -2, left: -2, right: -2, bottom: -2, borderRadius: radius.pill, borderWidth: 1.5 },
   prev: { alignSelf: 'flex-start', minHeight: 28, paddingLeft: space.s, paddingRight: space.m },
   set: { flexDirection: 'row', alignItems: 'center', gap: space.s, minHeight: 68, paddingHorizontal: space.s },
   field: { flex: 1, flexDirection: 'row', alignItems: 'baseline', justifyContent: 'center', borderRadius: radius.s, minHeight: 46, paddingTop: 11 },
-  fieldText: { includeFontPadding: false, textAlign: 'right', minWidth: 32, maxWidth: 64, padding: 0, marginRight: 3 },
+  fieldText: { includeFontPadding: false, textAlign: 'right', minWidth: 32, maxWidth: 72, padding: 0, marginRight: 3 },
   fill: { top: 1, bottom: 1, borderRadius: radius.s, transformOrigin: 'left' },
   ring: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: radius.s, borderWidth: 2 },
   check: { width: 22, height: 22, minHeight: 22, borderRadius: radius.pill, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
@@ -1363,6 +2021,22 @@ const styles = StyleSheet.create({
   rest: { marginHorizontal: space.m, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.m, borderRadius: radius.l, padding: space.l, overflow: 'hidden' },
   restTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3 },
   restFill: { height: '100%', width: '100%', opacity: 0.7, transformOrigin: 'left' },
+  stopwatch: { borderRadius: radius.m, borderWidth: 1, padding: space.m, marginTop: space.s, gap: space.s },
+  stopwatchDocked: { marginHorizontal: space.m, marginTop: 0, borderRadius: radius.l },
+  stopwatchHead: { flexDirection: 'row', alignItems: 'center', gap: space.s },
+  compactClose: { minWidth: touch.min, minHeight: touch.min, alignItems: 'center', justifyContent: 'center', marginVertical: -space.s, marginRight: -space.s },
+  stopwatchBody: { gap: space.m },
+  stopwatchControls: { flexDirection: 'row', alignItems: 'center', gap: space.s },
+  stopwatchBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.xs, borderRadius: radius.pill, borderWidth: 1, paddingHorizontal: space.m },
+  stopwatchIconBtn: { minWidth: touch.min, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, borderWidth: 1 },
+  stopwatchLogBtn: { flex: 1.3, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, paddingHorizontal: space.m },
+  warmupCard: { borderRadius: radius.m, borderWidth: 1, padding: space.m, gap: space.m },
+  warmupChips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.s },
+  warmupRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.m, paddingVertical: space.s, gap: space.s },
+  warmupApply: { borderRadius: radius.s, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.m },
+  delta: { marginTop: space.s, paddingHorizontal: space.xs },
+  filterRow: { flexDirection: 'row', alignItems: 'center', gap: space.s, paddingVertical: space.xs },
+  filterChip: { flexDirection: 'row', alignItems: 'center', gap: space.xs, paddingHorizontal: space.m, borderRadius: radius.pill },
   note: { borderRadius: radius.s, paddingHorizontal: space.m, minHeight: touch.min, ...type.input, marginTop: space.s },
   chip: { paddingHorizontal: space.m, borderRadius: radius.pill },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.s, marginTop: space.s },

@@ -7,8 +7,10 @@ name: Stats show the logged volume, PR and lift
 - scrollUntilVisible:
     element: "Show all, .*1 lift"
 - tapOn: "Show all, .*1 lift"
-- assertVisible: 300 kg
-- assertVisible: ".*Weight 60 kg × 5.*"
+- scrollUntilVisible:
+    element: 300 kg
+- scrollUntilVisible:
+    element: ".*Weight 60 kg × 5.*"
 - scrollUntilVisible:
     element: "Barbell Bench Press - Medium Grip, Best e1RM.*"
 - tapOn: "Barbell Bench Press - Medium Grip, Best e1RM.*"

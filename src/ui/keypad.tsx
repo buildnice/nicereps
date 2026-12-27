@@ -1,6 +1,8 @@
 import { useMemo, useRef } from 'react';
 import { type GestureResponderEvent, Platform, StyleSheet, View } from 'react-native';
 import { BackspaceIcon } from 'phosphor-react-native/src/icons/Backspace';
+import { MinusIcon } from 'phosphor-react-native/src/icons/Minus';
+import { PlusIcon } from 'phosphor-react-native/src/icons/Plus';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { interpolate, interpolateColor, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,18 +10,20 @@ import { scheduleOnRN } from 'react-native-worklets';
 
 import { nextPress, type Draft, type Press } from './draft';
 import { EASE_OUT, hapticSelection } from './motion';
-import { Digits, Icon, radius, space, Tap, Txt, useColors } from './theme';
+import { Digits, Icon, radius, space, Tap, touch, Txt, useColors } from './theme';
 
 type KeypadProps = {
   title: string;
   decimal: boolean;
   draft: Draft;
   display?: string;
+  stepLabel?: string;
+  onStep?: (direction: -1 | 1) => void;
   onChange: (draft: Draft) => boolean | void;
   onDone: () => void;
 };
 
-export function Keypad({ title, decimal, draft, display, onChange, onDone }: KeypadProps) {
+export function Keypad({ title, decimal, draft, display, stepLabel, onStep, onChange, onDone }: KeypadProps) {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const rows = [['1', '2', '3'], ['4', '5', '6'], ['7', '8', '9'], [decimal ? '.' : '', '0', 'del']];
@@ -31,6 +35,13 @@ export function Keypad({ title, decimal, draft, display, onChange, onDone }: Key
     if (onChange(next.to) !== false) last.current = next;
   };
 
+  const step = (direction: -1 | 1) => {
+    if (!onStep) return;
+    hapticSelection();
+    last.current = undefined;
+    onStep(direction);
+  };
+
   return (
     <View style={[styles.sheet, { backgroundColor: c.raised, borderColor: c.line, paddingBottom: insets.bottom + space.s }]}>
       <View style={[styles.grabber, { backgroundColor: c.faint }]} />
@@ -40,6 +51,28 @@ export function Keypad({ title, decimal, draft, display, onChange, onDone }: Key
           <Txt variant="label">Done</Txt>
         </Tap>
       </View>
+      {onStep && (
+        <View style={styles.stepRow}>
+          <Tap
+            testID="key-step-down"
+            accessibilityLabel={stepLabel ? `Decrease by ${stepLabel}` : 'Decrease'}
+            onPress={() => step(-1)}
+            style={[styles.stepBtn, { backgroundColor: c.surface, borderColor: c.line }]}
+          >
+            <Icon of={MinusIcon} size="s" />
+            {!!stepLabel && <Txt variant="label">{stepLabel}</Txt>}
+          </Tap>
+          <Tap
+            testID="key-step-up"
+            accessibilityLabel={stepLabel ? `Increase by ${stepLabel}` : 'Increase'}
+            onPress={() => step(1)}
+            style={[styles.stepBtn, { backgroundColor: c.surface, borderColor: c.line }]}
+          >
+            <Icon of={PlusIcon} size="s" />
+            {!!stepLabel && <Txt variant="label">{stepLabel}</Txt>}
+          </Tap>
+        </View>
+      )}
       {display !== undefined && (
         <Digits text={display} variant="title" color={c.text} accessibilityLiveRegion="polite" style={styles.display} />
       )}
@@ -78,7 +111,6 @@ function Key({ k, onPress }: { k: string; onPress: () => void }) {
     backgroundColor: interpolateColor(pressed.get(), [0, 1], [c.surface, c.line]),
     transform: [{ scale: reduced ? 1 : interpolate(pressed.get(), [0, 1], [1, 0.94]) }],
   }));
-
   return (
     <GestureDetector gesture={tap}>
       <Animated.View
@@ -110,6 +142,17 @@ export const styles = StyleSheet.create({
   },
   grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, marginTop: space.s },
   head: { flexDirection: 'row', alignItems: 'center' },
+  stepRow: { flexDirection: 'row', gap: space.s },
+  stepBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.xs,
+    minHeight: touch.min,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   row: { flexDirection: 'row', gap: space.s, height: KEY },
   display: { alignSelf: 'center' },
   key: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: radius.s },

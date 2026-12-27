@@ -167,3 +167,133 @@ test('CLI start --last copies weights from last run while keeping template targe
   assert.throws(() => cli('start', '--last', '--from', first), /requires a template/);
   assert.throws(() => cli('start', 'Push A', '--last', '--from', first), /not both/);
 });
+
+test('CLI supports failure sets and --target-reps-max ranges in templates and workouts', () => {
+  const own = join(mkdtempSync(join(tmpdir(), 'nicereps-')), 'ranges.sqlite');
+  const runOwn = (...args: string[]) => run(own, ...args);
+  runOwn('seed');
+
+  runOwn('new-template', 'Hypertrophy');
+  runOwn('template-add', 'Hypertrophy', 'Bench Press', '--weight', '80', '--reps', '8', '--target-reps-max', '12');
+  const tpl = runOwn('template-set', 'Hypertrophy', '1', '--weight', '80', '--reps', '8', '--target-reps-max', '12', '--type', 'failure');
+  assert.match(tpl, /1  normal  80 kg × 8  target 8-12 reps/);
+  assert.match(tpl, /2  failure 80 kg × 8  target 8-12 reps/);
+
+  const w = runOwn('start', 'Hypertrophy', '--at', '2026-10-10T07:00:00+10:00', '--tz', 'Australia/Brisbane');
+  const shown = runOwn('show', w);
+  assert.match(shown, /normal  80 kg × 0  -  target 8-12 reps/);
+  assert.match(shown, /failure 80 kg × 0  -  target 8-12 reps/);
+
+  const benchWe = shown.split('\n').find((l) => /Bench Press/.test(l))!.trim().split('  ')[0];
+  const sFail = runOwn('set', benchWe, '90', '10', 'failure', '--target-reps', '8', '--target-reps-max', '12', '--done', 'true');
+  assert.match(runOwn('show', w), new RegExp(`${sFail}  failure 90 kg × 10  done  PR  target 8-12 reps`));
+
+  runOwn('edit', sFail, '--target-reps-max', '15');
+  assert.match(runOwn('show', w), new RegExp(`${sFail}  failure 90 kg × 10  done  PR  target 8-15 reps`));
+  runOwn('edit', sFail, '--target-reps-max', '');
+  assert.match(runOwn('show', w), new RegExp(`${sFail}  failure 90 kg × 10  done  PR  target 8 reps(?!-)`));
+
+  runOwn('finish', w);
+  assert.match(runOwn('calendar', '2026-10-10', '1'), /2026-10-10    1 sets/);
+  assert.match(runOwn('totals', '2026-10-16'), /chest +1\n    Bench Press  1/);
+});
+
+test('CLI supports duplicate-template, template-folder, update-template and new settings', () => {
+  const own = join(mkdtempSync(join(tmpdir(), 'nicereps-')), 'tpl-workflow.sqlite');
+  const runOwn = (...args: string[]) => run(own, ...args);
+  runOwn('seed');
+
+  // template-folder sets and clears folders
+  const foldered = runOwn('template-folder', 'Push A', 'PPL Split');
+  assert.match(foldered, /Push A  \[PPL Split\]/);
+  assert.match(runOwn('templates'), /Push A  \[PPL Split\]  3 exercises/);
+
+  // duplicate-template preserves folder and supports auto-naming and custom names
+  const dup1 = runOwn('duplicate-template', 'Push A');
+  const dup2 = runOwn('duplicate-template', 'Push A');
+  const dupNamed = runOwn('duplicate-template', 'Push A', 'Push Custom');
+  assert.ok(dup1 && dup2 && dupNamed);
+  assert.match(runOwn('template', 'Push A (copy)'), /Push A \(copy\)  \[PPL Split\]/);
+  assert.match(runOwn('template', 'Push A (copy 2)'), /Push A \(copy 2\)  \[PPL Split\]/);
+  assert.match(runOwn('template', 'Push Custom'), /Push Custom  \[PPL Split\]/);
+
+  // Clear folder on copy
+  const cleared = runOwn('template-folder', 'Push Custom');
+  assert.doesNotMatch(cleared, /\[PPL Split\]/);
+
+  // update-template values vs both
+  const w = runOwn('start', 'Push A', '--at', '2026-10-10T07:00:00+10:00', '--tz', 'Australia/Brisbane');
+  const shown = runOwn('show', w);
+  const benchSet = shown.split('\n').find((l) => /normal  82\.5 kg/.test(l))!.trim().split('  ')[0];
+  runOwn('edit', benchSet, '--weight', '87.5', '--reps', '9', '--done', 'true');
+  const runWe = runOwn('add', w, 'Run');
+  runOwn('set', runWe, '--distance', '3', '--duration', '900', '--done', 'true');
+  assert.throws(() => runOwn('update-template', w), /Finish/);
+  runOwn('finish', w);
+
+  const afterValues = runOwn('update-template', w, 'values');
+  assert.match(afterValues, /Push A  \[PPL Split\]/);
+  assert.match(afterValues, /2  normal  87\.5 kg × 9/);
+  assert.doesNotMatch(afterValues, /Run/);
+
+  const afterBoth = runOwn('update-template', w, 'both');
+  assert.match(afterBoth, /Push A  \[PPL Split\]/);
+  assert.match(afterBoth, /4  Run  distance/);
+  assert.throws(() => runOwn('update-template', w, 'wrong'), /Mode must be/);
+
+  // New settings: intensityScale, weeklyGoal, autoSkipDropRest, warmupScheme
+  assert.equal(runOwn('setting', 'intensityScale', 'rir'), 'rir');
+  assert.equal(runOwn('setting', 'weeklyGoal', '5'), '5');
+  assert.equal(runOwn('setting', 'autoSkipDropRest', '1'), '1');
+  assert.equal(runOwn('setting', 'warmupScheme', 'heavy'), 'heavy');
+  assert.throws(() => runOwn('setting', 'intensityScale', 'invalid'), /Intensity scale/);
+  assert.throws(() => runOwn('setting', 'weeklyGoal', '9'), /Weekly workout goal/);
+  assert.throws(() => runOwn('setting', 'autoSkipDropRest', 'yes'), /Skip rest before drop sets/);
+  assert.throws(() => runOwn('setting', 'warmupScheme', 'mega'), /Warm-up style/);
+});
+
+test('CLI supports warmups, 1rm, consistency, muscle-analysis, readiness, search-workouts, workout-text, starter packs and library management', () => {
+  const own = join(mkdtempSync(join(tmpdir(), 'nicereps-')), 'extended-cli.sqlite');
+  const runOwn = (...args: string[]) => run(own, ...args);
+  runOwn('seed');
+
+  // Starter packs + install (auto-suffixing duplicate Legs)
+  assert.match(runOwn('starter-packs'), /ppl\s+Push \/ Pull \/ Legs/);
+  const installed = runOwn('install-pack', 'ppl');
+  assert.match(installed, /Push\n.*Pull\n.*Legs \(2\)/);
+
+  // Warm-ups preview and apply-to
+  const w = runOwn('start', '--at', '2026-10-10T07:00:00+10:00', '--tz', 'Australia/Brisbane');
+  const benchWe = runOwn('add', w, 'Barbell Bench Press - Medium Grip');
+  runOwn('set', benchWe, '100', '5');
+  const warmOut = runOwn('warmups', '100', 'Barbell Bench Press - Medium Grip', 'standard', '--apply-to', benchWe);
+  assert.match(warmOut, /applied  4 warm-ups/);
+  assert.match(warmOut, /20 kg × 10.*bar only/);
+  assert.match(runOwn('show', w), /warm-up 20 kg × 0/);
+  runOwn('discard', w);
+
+  // 1RM calculator with RPE
+  const rmOut = runOwn('1rm', '100', '5', 'epley', '--rpe', '8');
+  assert.match(rmOut, /1RM \(epley\)  123\.3 kg/);
+  assert.match(rmOut, /85%  105 kg/);
+
+  // Consistency, muscle-analysis, readiness, search-workouts, workout-text
+  assert.match(runOwn('consistency', '2026-10-06'), /streak 1w \(best 1w\)/);
+  assert.match(runOwn('muscle-analysis', 'week', '2026-10-06'), /balance  Push \/ Pull  Push 11\.5 : Pull 10\.5/);
+  const latestId = runOwn('recent', '1').split('  ')[0];
+  runOwn('check-in', latestId, 'sleep', '4');
+  assert.match(runOwn('readiness', '2026-10-06'), /check-ins 1  sleep 4/);
+  assert.match(runOwn('search-workouts', 'Push'), /Push A  7 sets/);
+  const txt = runOwn('workout-text', latestId);
+  assert.match(txt, /^Push A\n2026-10-06 · 60 min · 7 sets · 3,060 kg/);
+
+  // Library search, default rest, edit & delete custom exercise
+  assert.match(runOwn('library', '--muscle', 'chest', '--equipment', 'dumbbell'), /dumbbell/);
+  runOwn('exercise-rest', 'Bench Press', '150');
+  assert.match(runOwn('library', 'Bench Press'), /Bench Press  reps  other  rest 150s/);
+  runOwn('exercise', 'Temp Curl', 'reps', 'biceps', '', '--equipment', 'dumbbell', '--rest', '90');
+  runOwn('edit-exercise', 'Temp Curl', '--name', 'Strict Curl', '--rest', '120');
+  assert.match(runOwn('library', 'Strict Curl', '--scope', 'custom'), /Strict Curl  reps  dumbbell  rest 120s  custom/);
+  runOwn('delete-exercise', 'Strict Curl');
+  assert.equal(runOwn('library', 'Strict Curl', '--scope', 'custom'), '');
+});

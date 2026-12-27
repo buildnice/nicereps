@@ -1,6 +1,6 @@
 import type { Mode, Role, SetType, WeightUnit } from '../data/queries.ts';
 
-export const setTypes: SetType[] = ['normal', 'warm-up', 'drop'];
+export const setTypes: SetType[] = ['normal', 'warm-up', 'drop', 'failure'];
 export const modes: Mode[] = ['reps', 'duration', 'distance', 'interval', 'check'];
 export const optionalFields = ['targetRpe', 'rpe', 'rest', 'comment', 'plates'] as const;
 export type OptionalField = (typeof optionalFields)[number];
@@ -100,9 +100,12 @@ export const unusual = (set: Lift, sessions: (Lift & { completed: boolean })[][]
   return null;
 };
 
-export const progressed = (sets: { type: SetType; completed?: boolean; weight: number; reps: number; targetReps?: number | null }[]) => {
+export const progressed = (sets: { type: SetType; completed?: boolean; weight: number; reps: number; targetReps?: number | null; targetRepsMax?: number | null }[]) => {
   const working = sets.filter((s) => s.type !== 'warm-up');
-  const met = working.length > 0 && working.every((s) => s.completed && s.targetReps && s.reps >= s.targetReps);
+  const met = working.length > 0 && working.every((s) => {
+    const goal = s.targetRepsMax ?? s.targetReps;
+    return s.completed && !!goal && s.reps >= goal;
+  });
   return sets.map((s) => met && s.type !== 'warm-up' && s.weight > 0);
 };
 

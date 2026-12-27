@@ -98,7 +98,7 @@ export function Import() {
   return (
     <Page title="Import data">
       <Txt variant="meta" tone="muted" style={{ marginTop: space.l }}>
-        Choose a nicereps export (ZIP), a filled blank template (CSV), a Strong export (its workouts CSV or measurements ZIP), a Hevy export (its workout or measurement CSV), a FitNotes backup, or a StrengthLog export (CSV). Nothing is written until you tap Import.
+        Choose a nicereps export (ZIP), a filled blank template (CSV), a Strong export (its workouts CSV or measurements ZIP), a Hevy export (its workout or measurement CSV), a FitNotes backup, a StrengthLog export (CSV), or a Fitbod export (CSV). Nothing is written until you tap Import.
       </Txt>
       <Tap
         disabled={!!busy}

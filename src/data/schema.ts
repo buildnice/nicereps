@@ -153,10 +153,69 @@ export const migrations: (string[] | ((db: Db) => void))[] = [
   ['ALTER TABLE exercise ADD COLUMN equipment TEXT'],
   ['sleep', 'feel', 'energy'].map((column) => `ALTER TABLE workout ADD COLUMN ${column} INTEGER CHECK (${column} BETWEEN 1 AND 5)`),
   ['ALTER TABLE workout_set ADD COLUMN reps_entered INTEGER NOT NULL DEFAULT 1 CHECK (reps_entered IN (0, 1))', 'UPDATE workout_set SET reps_entered = 0 WHERE completed = 0 AND reps = 0'],
+  [
+    'ALTER TABLE template ADD COLUMN folder TEXT',
+    `CREATE TABLE template_set_new (
+      id TEXT PRIMARY KEY NOT NULL,
+      template_exercise_id TEXT NOT NULL REFERENCES template_exercise(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('normal', 'warm-up', 'drop', 'failure')),
+      weight REAL NOT NULL,
+      reps INTEGER NOT NULL,
+      target_reps_max INTEGER,
+      duration INTEGER,
+      distance REAL,
+      rounds INTEGER,
+      recovery INTEGER,
+      rest INTEGER,
+      target_rpe REAL,
+      options INTEGER CHECK (options IN (0, 1)),
+      unit TEXT NOT NULL DEFAULT 'kg' CHECK (unit IN ('kg', 'lb')),
+      distance_unit TEXT NOT NULL DEFAULT 'km' CHECK (distance_unit IN ('km', 'mi')))`,
+    `INSERT INTO template_set_new (id, template_exercise_id, position, type, weight, reps, target_reps_max, duration, distance, rounds, recovery, rest, target_rpe, options, unit, distance_unit)
+      SELECT id, template_exercise_id, position, type, weight, reps, NULL, duration, distance, rounds, recovery, rest, target_rpe, options, unit, distance_unit FROM template_set`,
+    'DROP TABLE template_set',
+    'ALTER TABLE template_set_new RENAME TO template_set',
+    'CREATE INDEX template_set_exercise ON template_set(template_exercise_id, position)',
+    `CREATE TABLE workout_set_new (
+      id TEXT PRIMARY KEY NOT NULL,
+      workout_exercise_id TEXT NOT NULL REFERENCES workout_exercise(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('normal', 'warm-up', 'drop', 'failure')),
+      weight REAL NOT NULL,
+      reps INTEGER NOT NULL,
+      completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+      duration INTEGER,
+      distance REAL,
+      rounds INTEGER,
+      recovery INTEGER,
+      rest INTEGER,
+      target_rpe REAL,
+      rpe REAL,
+      comment TEXT,
+      options INTEGER CHECK (options IN (0, 1)),
+      unit TEXT NOT NULL DEFAULT 'kg' CHECK (unit IN ('kg', 'lb')),
+      distance_unit TEXT NOT NULL DEFAULT 'km' CHECK (distance_unit IN ('km', 'mi')),
+      target_reps INTEGER,
+      target_reps_max INTEGER,
+      fields TEXT,
+      reps_entered INTEGER NOT NULL DEFAULT 1 CHECK (reps_entered IN (0, 1)))`,
+    `INSERT INTO workout_set_new (id, workout_exercise_id, position, type, weight, reps, completed, duration, distance, rounds, recovery, rest, target_rpe, rpe, comment, options, unit, distance_unit, target_reps, target_reps_max, fields, reps_entered)
+      SELECT id, workout_exercise_id, position, type, weight, reps, completed, duration, distance, rounds, recovery, rest, target_rpe, rpe, comment, options, unit, distance_unit, target_reps, NULL, fields, reps_entered FROM workout_set`,
+    'DROP TABLE workout_set',
+    'ALTER TABLE workout_set_new RENAME TO workout_set',
+    'CREATE INDEX workout_set_exercise ON workout_set(workout_exercise_id, position)',
+    'CREATE INDEX workout_finished_date ON workout(finished_at, date, started_at)',
+    'CREATE INDEX workout_template ON workout(template_id, finished_at, date)',
+    'CREATE INDEX workout_set_working ON workout_set(workout_exercise_id, completed, type)',
+    'CREATE INDEX exercise_muscle_muscle ON exercise_muscle(muscle, exercise_id)',
+    'CREATE INDEX exercise_mode_name ON exercise(mode, name)',
+  ],
 ];
 
 export const migrate = (db: Db) => {
   db.run('PRAGMA foreign_keys = ON');
+  db.run('PRAGMA temp_store = MEMORY');
   const version = db.all('PRAGMA user_version')[0].user_version as number;
   if (version > migrations.length) throw new Error(`Database version ${version} is newer than this app (${migrations.length})`);
   migrations.slice(version).forEach((step, i) =>

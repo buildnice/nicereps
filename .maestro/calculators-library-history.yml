@@ -1,0 +1,47 @@
+appId: com.buildnice.nicereps
+name: Calculators, exercise library filters, starter packs and full history browser
+---
+- runFlow: common/launch.yml
+# Install an offline starter pack and inspect folder grouping.
+- scrollUntilVisible:
+    element: Starter packs
+- tapOn: Starter packs
+- assertVisible: Push / Pull / Legs
+- scrollUntilVisible:
+    element: Add pack
+- tapOn: Add pack
+- assertVisible: "Added .*"
+# Browse and filter the full exercise library.
+- scrollUntilVisible:
+    element: Exercises
+    direction: UP
+- tapOn: Exercises
+- assertVisible: New custom exercise
+- tapOn: Search exercises
+- inputText: Bench Press
+- hideKeyboard
+- assertVisible: Barbell Bench Press - Medium Grip
+- back
+# Open the 1RM & Plate Loader calculators.
+- scrollUntilVisible:
+    element: Calculators
+- tapOn: Calculators
+- assertVisible: 1RM & Loads
+- assertVisible: Plate Loader
+- tapOn: Plate Loader
+- assertVisible: "Per side.*"
+- back
+# Log a workout and browse full history + monthly calendar.
+- scrollUntilVisible:
+    element: Start workout
+    direction: UP
+- runFlow: common/bench-workout.yml
+- assertVisible: Share text
+- back
+- scrollUntilVisible:
+    element: "Show all, Search history and monthly calendar"
+- tapOn: "Show all, Search history and monthly calendar"
+- assertVisible: Workouts
+- assertVisible: Calendar
+- tapOn: Calendar
+- assertVisible: Mon

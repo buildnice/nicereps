@@ -5,24 +5,34 @@ import { openDb } from '../cli/db.ts';
 import { seed } from '../cli/fixtures.ts';
 import { bodyweight } from '../assets/catalog/bodyweight.ts';
 import { catalog } from '../assets/catalog/exercises.ts';
-import { addMeasurement, bodyWeight, logBodyWeight } from '../src/domain/measurements.ts';
-import { advance, e1rm, localDate, recordedFields, repMaxes, shownFields, unusual, wholeIn } from '../src/domain/rules.ts';
+import type { Db } from '../src/data/db.ts';
+import { exerciseId } from '../src/data/queries.ts';
+import { addMeasurement, bodyWeight, bodyWeightLookup, logBodyWeight } from '../src/domain/measurements.ts';
+import { advance, e1rm, localDate, personalBests, progressed, recordedFields, repMaxes, shownFields, unusual, wholeIn } from '../src/domain/rules.ts';
 import {
   addExercise,
   addSet,
+  calendar,
   correctSet,
+  createTemplate,
   deleteWorkout,
+  finishWorkout,
+  getSetting,
   getWorkout,
   history,
   homeLayout,
+  intensityScale,
   logWorkout,
   moveWorkout,
   muscleTotals,
   progress,
+  prSets,
   remapExercise,
   renameWorkout,
   setSetting,
   startWorkout,
+  weeklyGoal,
+  workoutLiveTotals,
   workoutsOn,
   lifts,
   totalVolume,
@@ -442,4 +452,313 @@ test('unusual flags a weight far from recent bests or reps far from the last set
   assert.equal(unusual(set(30, 5, { type: 'drop' }), recent), null);
   assert.equal(unusual(set(1000, 5), []), null);
   assert.equal(unusual(set(100, 2), [[set(100, 10), set(100, 3)]]), null);
+});
+
+test('failure set type counts as a working set across heatmap, muscles, volume, records, PRs and progressed()', () => {
+  const { db } = setup();
+  const benchId = exerciseId(db, 'Bench Press');
+  const w = startWorkout(db, { now: new Date('2026-10-08T07:00:00+10:00'), timeZone: 'Australia/Brisbane' });
+  const bench = addExercise(db, w, benchId);
+  const failDone = addSet(db, bench, { type: 'failure', weight: 95, reps: 6, targetReps: 6, completed: true });
+  const failOpen = addSet(db, bench, { type: 'failure', weight: 150, reps: 10, targetReps: 6, completed: false });
+
+  // Live PR detection before finishing counts completed failure set, ignores incomplete failure set
+  assert.deepEqual([...prSets(db, getWorkout(db, w))], [failDone]);
+  finishWorkout(db, w, new Date('2026-10-08T07:45:00+10:00'));
+
+  // Heatmap / calendar counts only the completed failure set
+  const day = calendar(db, '2026-10-08', 1).find((d) => d.date === '2026-10-08');
+  assert.equal(day?.sets, 1);
+
+  // Muscle sets count completed failure set (Bench Press: chest 1, shoulders 0.5, triceps 0.5)
+  const dayMuscles = Object.fromEntries(muscleTotals(db, '2026-10-14').totals.map((m) => [m.muscle, m.sets]));
+  assert.deepEqual(dayMuscles, { chest: 1, shoulders: 0.5, triceps: 0.5 });
+
+  // Volume counts completed failure set (95 * 6 = 570 kg)
+  assert.equal(totalVolume(db, '2026-10-14', 'week'), 95 * 6);
+
+  // Records and personalRecords include the completed failure set and ignore the incomplete one
+  const p = progress(db, 'Bench Press');
+  assert.equal(p.weight?.set.id, failDone);
+  assert.equal(p.estimate?.set.id, failDone);
+  const prWeight = personalRecords(db).find((r) => r.name === 'Bench Press' && r.kind === 'weight');
+  assert.equal(prWeight?.set.id, failDone);
+  assert.equal(prWeight?.value, 95);
+
+  // progressed() treats failure sets as working sets
+  assert.deepEqual(
+    progressed([
+      { type: 'warm-up', completed: true, weight: 40, reps: 10, targetReps: 10 },
+      { type: 'failure', completed: true, weight: 95, reps: 6, targetReps: 6 },
+    ]),
+    [false, true],
+  );
+  assert.deepEqual(
+    progressed([
+      { type: 'normal', completed: true, weight: 95, reps: 6, targetReps: 6 },
+      { type: 'failure', completed: false, weight: 95, reps: 6, targetReps: 6 },
+    ]),
+    [false, false],
+  );
+  assert.deepEqual(suggest(db, 'Bench Press'), [false, false]); // failOpen is incomplete
+  correctSet(db, failOpen, { completed: true });
+  assert.deepEqual(suggest(db, 'Bench Press'), [true, true]);
+});
+
+test('targetRepsMax rep-range progression requires hitting max reps and preserves through template, workout and addSet', () => {
+  const { db } = setup();
+  const benchId = exerciseId(db, 'Bench Press');
+
+  // Direct progressed() checks: 8-12 range
+  const rangeSet = (reps: number) => ({ type: 'normal' as const, completed: true, weight: 80, reps, targetReps: 8, targetRepsMax: 12 });
+  assert.deepEqual(progressed([rangeSet(8), rangeSet(8)]), [false, false]);
+  assert.deepEqual(progressed([rangeSet(11), rangeSet(12)]), [false, false]);
+  assert.deepEqual(progressed([rangeSet(12), rangeSet(12)]), [true, true]);
+  assert.deepEqual(progressed([rangeSet(13), rangeSet(12)]), [true, true]);
+
+  // Template -> workout -> addSet preservation
+  const tplId = createTemplate(db, 'Hypertrophy', [
+    {
+      exerciseId: benchId,
+      sets: [
+        { type: 'warm-up', weight: 40, reps: 10 },
+        { type: 'normal', weight: 80, reps: 8, targetRepsMax: 12 },
+      ],
+    },
+  ]);
+  const w1 = startWorkout(db, { templateId: tplId, now: new Date('2026-10-08T07:00:00Z'), timeZone: 'UTC' });
+  const we1 = getWorkout(db, w1).exercises[0];
+  assert.deepEqual(
+    we1.sets.map((s) => [s.targetReps, s.targetRepsMax]),
+    [
+      [10, null],
+      [8, 12],
+    ],
+  );
+
+  // addSet preserves 8-12 before logging, after logging within range, and even after exceeding max
+  const sAdded1 = addSet(db, we1.id);
+  correctSet(db, we1.sets[0].id, { reps: 10, completed: true });
+  correctSet(db, we1.sets[1].id, { reps: 10, completed: true });
+  correctSet(db, sAdded1, { reps: 14, completed: true });
+  const sAdded2 = addSet(db, we1.id);
+  assert.deepEqual(
+    getWorkout(db, w1).exercises[0].sets.map((s) => [s.targetReps, s.targetRepsMax]),
+    [
+      [10, null],
+      [8, 12],
+      [8, 12],
+      [8, 12],
+    ],
+  );
+
+  // Hitting min 8 on all working sets does NOT prompt increment
+  correctSet(db, we1.sets[1].id, { reps: 8, completed: true });
+  correctSet(db, sAdded1, { reps: 8, completed: true });
+  correctSet(db, sAdded2, { reps: 8, completed: true });
+  finishWorkout(db, w1);
+  assert.deepEqual(suggest(db, 'Bench Press'), [false, false, false, false]);
+
+  // Hitting max 12 on all working sets DOES prompt increment
+  correctSet(db, we1.sets[1].id, { reps: 12 });
+  correctSet(db, sAdded1, { reps: 12 });
+  correctSet(db, sAdded2, { reps: 12 });
+  assert.deepEqual(suggest(db, 'Bench Press'), [false, true, true, true]);
+
+  // Overriding targetReps above an inherited targetRepsMax clears the inherited max cleanly
+  const sOver = addSet(db, we1.id, { targetReps: 15 });
+  assert.deepEqual(
+    getWorkout(db, w1).exercises[0].sets.find((s) => s.id === sOver) && [
+      getWorkout(db, w1).exercises[0].sets.find((s) => s.id === sOver)!.targetReps,
+      getWorkout(db, w1).exercises[0].sets.find((s) => s.id === sOver)!.targetRepsMax,
+    ],
+    [15, null],
+  );
+
+  // Invalid targetRepsMax < targetReps is rejected
+  assert.throws(() => correctSet(db, sAdded2, { targetReps: 12, targetRepsMax: 8 }), /Max target reps/);
+  assert.throws(
+    () => createTemplate(db, 'Bad Range', [{ exerciseId: benchId, sets: [{ type: 'normal', weight: 80, reps: 12, targetRepsMax: 8 }] }]),
+    /Max target reps/,
+  );
+});
+
+test('workoutLiveTotals matches workoutSummary tiles and muscles and runs without N+1 queries', () => {
+  const { db, pushA2 } = setup();
+  // Finished workout with earlier history and no PRs (pushA2)
+  const summary2 = workoutSummary(db, pushA2.id);
+  const live2 = workoutLiveTotals(db, pushA2);
+  assert.deepEqual(live2, {
+    minutes: summary2.minutes,
+    sets: summary2.sets,
+    volume: summary2.volume,
+    records: summary2.records,
+    muscles: summary2.muscles,
+  });
+
+  // Bodyweight lift + new PR during active logging and after finishing
+  addMeasurement(db, { preset: 'body-weight' }, 80, '2026-10-01');
+  const pullupsId = db.all("SELECT id FROM exercise WHERE source = 'Pullups'")[0].id as string;
+  const benchId = exerciseId(db, 'Bench Press');
+  const w = startWorkout(db, { now: new Date('2026-10-08T07:00:00Z'), timeZone: 'UTC' });
+  const pullWe = addExercise(db, w, pullupsId);
+  const benchWe = addExercise(db, w, benchId);
+  addSet(db, pullWe, { weight: 10, reps: 8, completed: true });
+  addSet(db, benchWe, { weight: 100, reps: 5, completed: true });
+  addSet(db, benchWe, { weight: 40, reps: 10, type: 'warm-up', completed: true });
+
+  const active = getWorkout(db, w);
+  const liveActive = workoutLiveTotals(db, active);
+  assert.equal(liveActive.sets, 2);
+  assert.equal(liveActive.volume, (80 + 10) * 8 + 100 * 5);
+  assert.equal(liveActive.records, prSets(db, active).size);
+  assert.equal(liveActive.records, 1); // Bench beats earlier 82.5x8; Pullups first session is not a PR
+
+  finishWorkout(db, w, new Date('2026-10-08T07:50:00Z'));
+  const finished = getWorkout(db, w);
+  const finSummary = workoutSummary(db, w);
+  const finLive = workoutLiveTotals(db, finished);
+  assert.equal(finLive.minutes, finSummary.minutes);
+  assert.equal(finLive.sets, finSummary.sets);
+  assert.equal(finLive.volume, finSummary.volume);
+  assert.deepEqual(finLive.muscles, finSummary.muscles);
+
+  // Query count check: non-bodyweight workoutLiveTotals runs 1 SQL query regardless of exercise count
+  let queries = 0;
+  const counted: Db = { all: (sql, params) => ((queries += 1), db.all(sql, params)), run: (sql, params) => db.run(sql, params) };
+  workoutLiveTotals(counted, pushA2);
+  assert.equal(queries, 1);
+});
+
+test('optimized personalRecords and prSets match reference progress/history results identically with O(1) SQL queries', () => {
+  const { db } = setup();
+  addMeasurement(db, { preset: 'body-weight' }, 78, '2026-09-25');
+  addMeasurement(db, { preset: 'body-weight' }, 82, '2026-10-08');
+
+  const benchId = exerciseId(db, 'Bench Press');
+  const plankId = exerciseId(db, 'Plank');
+  const runId = exerciseId(db, 'Run');
+  const pullupsId = db.all("SELECT id FROM exercise WHERE source = 'Pullups'")[0].id as string;
+
+  // Add mixed-unit, bodyweight, duration, distance, failure, warm-up, incomplete, tie and same-day sessions
+  const w1 = startWorkout(db, { now: new Date('2026-10-07T07:00:00Z'), timeZone: 'UTC' });
+  const p1 = addExercise(db, w1, plankId);
+  addSet(db, p1, { duration: 60, completed: true });
+  addSet(db, p1, { duration: 120, type: 'warm-up', completed: true });
+  const pu1 = addExercise(db, w1, pullupsId);
+  addSet(db, pu1, { weight: 0, reps: 10, completed: true });
+  addSet(db, pu1, { weight: 15, reps: 5, type: 'failure', completed: true });
+  const r1 = addExercise(db, w1, runId);
+  addSet(db, r1, { distance: 5, duration: 1500, completed: true });
+  finishWorkout(db, w1, new Date('2026-10-07T07:45:00Z'));
+
+  // Same-day second workout + duplicate exercise within one workout + lb set
+  const w2 = startWorkout(db, { now: new Date('2026-10-07T18:00:00Z'), timeZone: 'UTC' });
+  const b2a = addExercise(db, w2, benchId);
+  addSet(db, b2a, { weight: 200, unit: 'lb', reps: 5, completed: true });
+  addSet(db, b2a, { weight: 500, reps: 1, type: 'warm-up', completed: true });
+  const b2b = addExercise(db, w2, benchId);
+  addSet(db, b2b, { weight: 95, unit: 'kg', reps: 4, type: 'failure', completed: true });
+  addSet(db, b2b, { weight: 140, reps: 5, completed: false });
+  const p2 = addExercise(db, w2, plankId);
+  addSet(db, p2, { duration: 60, completed: true }); // tie
+  addSet(db, p2, { duration: 75, completed: true }); // new hold PR
+  finishWorkout(db, w2, new Date('2026-10-07T18:40:00Z'));
+
+  // Active unfinished workout with PR candidates
+  const activeId = startWorkout(db, { now: new Date('2026-10-09T07:00:00Z'), timeZone: 'UTC' });
+  const ab1 = addExercise(db, activeId, benchId);
+  addSet(db, ab1, { weight: 95, reps: 4, completed: true }); // tie, not PR
+  addSet(db, ab1, { weight: 100, reps: 3, type: 'failure', completed: true }); // weight PR
+  const ab2 = addExercise(db, activeId, benchId);
+  addSet(db, ab2, { weight: 90, reps: 10, completed: true }); // e1RM PR
+  const ap = addExercise(db, activeId, plankId);
+  addSet(db, ap, { duration: 90, completed: true }); // hold PR
+  const apu = addExercise(db, activeId, pullupsId);
+  addSet(db, apu, { weight: 0, reps: 15, completed: true }); // e1RM PR with bodyweight
+  addSet(db, apu, { weight: 20, reps: 3, completed: true }); // weight PR
+  const ar = addExercise(db, activeId, runId);
+  addSet(db, ar, { distance: 10, duration: 3000, completed: true });
+
+  starRecord(db, benchId, 'e1rm', true);
+  starRecord(db, plankId, 'hold', true);
+
+  // Reference personalRecords via lifts() + progress()
+  const refPersonalRecords = (starredOnly: boolean) => {
+    const starred = new Set(db.all('SELECT exercise_id, kind FROM starred_record').map((r) => `${r.exercise_id} ${r.kind}`));
+    const modeKinds = { reps: ['weight', 'e1rm'] as const, duration: ['hold'] as const };
+    return lifts(db)
+      .flatMap((lift) => {
+        const kinds = (modeKinds[lift.mode as keyof typeof modeKinds] ?? []).filter((kind) => !starredOnly || starred.has(`${lift.id} ${kind}`));
+        if (!kinds.length) return [];
+        const p = progress(db, lift.name);
+        const hits = { weight: p.weight && { ...p.weight, value: p.weight.set.weight }, e1rm: p.estimate, hold: p.longest && { ...p.longest, value: p.longest.set.duration ?? 0 } };
+        return kinds.flatMap((kind) => {
+          const hit = hits[kind];
+          const trend = p.trends[kind];
+          const change = trend.length > 1 ? { since: trend[0].date, gain: Math.max(...trend.map((t) => t.value)) - trend[0].value } : null;
+          return hit ? [{ ...hit, exerciseId: lift.id, name: lift.name, kind, starred: starred.has(`${lift.id} ${kind}`), trend, change }] : [];
+        });
+      })
+      .sort((a, b) => Number(b.starred) - Number(a.starred) || b.date.localeCompare(a.date));
+  };
+
+  assert.deepEqual(personalRecords(db, false), refPersonalRecords(false));
+  assert.deepEqual(personalRecords(db, true), refPersonalRecords(true));
+
+  // Reference prSets via history() per exercise
+  const refPrSets = (workout: ReturnType<typeof getWorkout>) => {
+    const weighOn = bodyWeightLookup(db);
+    const weigh = (source: string | null, date: string) => (source && bodyweight.has(source) ? (weighOn(date) ?? 0) : 0);
+    const names = [...new Set(workout.exercises.map((e) => e.name))];
+    return new Set(
+      names.flatMap((name) => {
+        const own = workout.exercises.filter((e) => e.name === name);
+        const earlier = history(db, name, undefined, workout).flatMap((w) => w.exercises.flatMap((e) => e.sets.map((s) => ({ ...s, bodyWeight: weigh(e.source, w.date) }))));
+        return personalBests(own[0].mode, earlier, own.flatMap((e) => e.sets.map((s) => ({ ...s, bodyWeight: weigh(e.source, workout.date) }))));
+      }),
+    );
+  };
+
+  const active = getWorkout(db, activeId);
+  assert.deepEqual(prSets(db, active), refPrSets(active));
+  assert.deepEqual(prSets(db, getWorkout(db, w2)), refPrSets(getWorkout(db, w2)));
+  assert.deepEqual(prSets(db, getWorkout(db, w1)), refPrSets(getWorkout(db, w1)));
+
+  // Query count proof: constant O(1) SQL queries regardless of number of lifts/exercises
+  let count = 0;
+  const counted: Db = { all: (sql, params) => ((count += 1), db.all(sql, params)), run: (sql, params) => db.run(sql, params) };
+  personalRecords(counted, false);
+  assert.ok(count <= 4, `expected <= 4 SQL queries for personalRecords with ${lifts(db).length} lifts, got ${count}`);
+
+  count = 0;
+  personalRecords(counted, true);
+  assert.ok(count <= 2, `expected <= 2 SQL queries for non-bodyweight starred personalRecords, got ${count}`);
+
+  count = 0;
+  prSets(counted, active);
+  assert.ok(count <= 3, `expected <= 3 SQL queries for bodyweight prSets with ${active.exercises.length} exercises, got ${count}`);
+
+  count = 0;
+  prSets(counted, getWorkout(db, w2));
+  assert.equal(count, 1, 'non-bodyweight prSets runs 1 SQL query');
+});
+
+test('intensityScale, weeklyGoal, autoSkipDropRest and warmupScheme settings validate and return defaults', () => {
+  const db = openDb(':memory:');
+  assert.equal(intensityScale(db), 'rpe');
+  assert.equal(weeklyGoal(db), 3);
+  setSetting(db, 'intensityScale', 'rir');
+  setSetting(db, 'weeklyGoal', '5');
+  setSetting(db, 'autoSkipDropRest', '1');
+  setSetting(db, 'warmupScheme', 'heavy');
+  assert.equal(intensityScale(db), 'rir');
+  assert.equal(weeklyGoal(db), 5);
+  assert.equal(getSetting(db, 'autoSkipDropRest'), '1');
+  assert.equal(getSetting(db, 'warmupScheme'), 'heavy');
+  assert.throws(() => setSetting(db, 'intensityScale', 'borg'), /Intensity scale must be/);
+  assert.throws(() => setSetting(db, 'weeklyGoal', '0'), /Weekly workout goal must be/);
+  assert.throws(() => setSetting(db, 'weeklyGoal', '8'), /Weekly workout goal must be/);
+  assert.throws(() => setSetting(db, 'autoSkipDropRest', 'true'), /Skip rest before drop sets must be/);
+  assert.throws(() => setSetting(db, 'warmupScheme', 'extreme'), /Warm-up style must be/);
 });

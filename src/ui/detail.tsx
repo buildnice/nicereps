@@ -2,12 +2,14 @@ import { Canvas, Circle, Line, Path, Skia, vec } from '@shopify/react-native-ski
 import { router, useLocalSearchParams } from 'expo-router';
 import { CaretRightIcon } from 'phosphor-react-native/src/icons/CaretRight';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, TextInput, View } from 'react-native';
+import { Share, StyleSheet, TextInput, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, { FadeInDown, ReduceMotion, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInDown, LayoutAnimationConfig, ReduceMotion, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import { convert, recordedFields } from '@/domain/rules';
+import { formatWorkoutText, workoutDelta } from '@/domain/analytics';
+import { formatIntensity, type IntensityScale } from '@/domain/calculators';
+import { convert, type OptionalField, recordedFields, wholeIn } from '@/domain/rules';
 import * as ops from '@/domain/workouts';
 import { shareImage } from '@/platform/data';
 import { db } from '@/platform/db';
@@ -15,6 +17,7 @@ import { db } from '@/platform/db';
 import { MuscleBreakdown, parseDate, Section } from './home';
 import { Page } from './measurements';
 import { EASE_OUT, ENTER_EXPAND, hapticSelection, TRANSITION_ROTATE } from './motion';
+import { MuscleMap } from './muscle-map';
 import { Choice, clock, describeSet, Icon, inUnit, noteInput, radius, space, Tap, Txt, type, useColors, usePrototype } from './theme';
 import { fieldNames, fieldText } from './workout';
 
@@ -105,12 +108,50 @@ function CheckIn({ id, rating, onChange }: { id: string; rating: Rating; onChang
 
 function Detail({ w, from }: { w: Summary; from?: string }) {
   const c = useColors();
+  const { units, intensityScale } = usePrototype();
   const [rating, setRating] = useState<Rating>(() => ratingOf(w));
   const [checking, setChecking] = useState(false);
   const [name, setName] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [keep, setKeep] = useState({ weight: true, reps: true });
   const [deleting, setDeleting] = useState<boolean | 'done'>(false);
+  const [templateDiff, setTemplateDiff] = useState(() => {
+    if (!w.finishedAt) return null;
+    try {
+      return ops.workoutDiffersFromTemplate(db, w.id);
+    } catch {
+      return null;
+    }
+  });
+  const [updatingTemplate, setUpdatingTemplate] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+
+  const delta = useMemo(() => {
+    try {
+      return workoutDelta(db, w.id);
+    } catch {
+      return null;
+    }
+  }, [w.id]);
+
+  const deltaInfo = useMemo(() => {
+    if (!delta || delta.volumeDiff === 0) return null;
+    const amount = wholeIn(Math.abs(delta.volumeDiff), units.weight);
+    if (amount <= 0) return null;
+    const sign = delta.volumeDiff > 0 ? '+' : '−';
+    const day = parseDate(delta.prevDate);
+    const when = day.toLocaleDateString('en', {
+      month: 'short',
+      day: 'numeric',
+      year: day.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+    });
+    return {
+      positive: delta.volumeDiff > 0,
+      amount: `${sign}${amount.toLocaleString('en')} ${units.weight}`,
+      against: `vs last ${delta.prevName} (${when})`,
+    };
+  }, [delta, units.weight]);
+
   const save = () => {
     try {
       ops.templateFromWorkout(db, w.id, name!, keep);
@@ -120,8 +161,31 @@ function Detail({ w, from }: { w: Summary; from?: string }) {
       setMessage((e as Error).message);
     }
   };
+  const applyTemplateUpdate = (mode: 'both' | 'values') => {
+    if (!templateDiff) return;
+    try {
+      ops.updateTemplateFromWorkout(db, w.id, mode);
+      setTemplateNotice(`Updated template ${templateDiff.templateName}`);
+      setTemplateDiff(null);
+      setUpdatingTemplate(false);
+    } catch (e) {
+      setTemplateNotice((e as Error).message);
+    }
+  };
   const card = useRef<View>(null);
   const share = () => shareImage(card).catch((e: Error) => setMessage(e.message));
+  const shareText = () => {
+    try {
+      const text = formatWorkoutText(db, w.id, {
+        weightUnit: units.weight,
+        distanceUnit: units.distance,
+        intensityScale,
+      });
+      Share.share({ message: text }).catch((e: Error) => setMessage(e.message));
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
+  };
   const time = w.minutes ? ` · ${new Date(w.startedAt).toLocaleTimeString('en', { hour: 'numeric', minute: '2-digit', timeZone: w.timeZone })}` : '';
   const date = parseDate(w.date).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }) + time;
 
@@ -149,9 +213,56 @@ function Detail({ w, from }: { w: Summary; from?: string }) {
       {checking && <CheckIn id={w.id} rating={rating} onChange={setRating} />}
 
       <Tiles w={w} />
+      {deltaInfo && (
+        <Txt variant="meta" tone="muted" style={styles.delta}>
+          <Txt variant="meta" tone={deltaInfo.positive ? 'text' : 'muted'} style={{ fontWeight: '600' }}>
+            {deltaInfo.amount}
+          </Txt>
+          {` ${deltaInfo.against}`}
+        </Txt>
+      )}
       <MusclesWorked muscles={w.muscles} />
 
       {w.exercises.map((e) => <ExerciseCard key={e.id} exercise={e} />)}
+
+      {templateDiff && (
+        <View style={[styles.card, { backgroundColor: c.surface }]}>
+          <Tap
+            accessibilityState={{ expanded: updatingTemplate }}
+            onPress={() => setUpdatingTemplate(!updatingTemplate)}
+            style={styles.templateHead}
+          >
+            <View style={{ flex: 1 }}>
+              <Txt variant="label">Update &quot;{templateDiff.templateName}&quot;</Txt>
+              <Txt variant="meta" tone="muted" style={{ marginTop: 2 }}>
+                {templateDiff.structureChanged && templateDiff.valuesChanged
+                  ? 'Exercises and numbers changed from the template'
+                  : templateDiff.structureChanged
+                    ? 'Exercises or sets changed from the template'
+                    : 'Weights or reps changed from the template'}
+              </Txt>
+            </View>
+            <Animated.View style={[TRANSITION_ROTATE, { transform: [{ rotate: updatingTemplate ? '90deg' : '0deg' }] }]}>
+              <Icon of={CaretRightIcon} tone="faint" />
+            </Animated.View>
+          </Tap>
+          {updatingTemplate && (
+            <Animated.View entering={ENTER_EXPAND} style={styles.templateChoices}>
+              <Tap onPress={() => applyTemplateUpdate('both')} style={[styles.action, { backgroundColor: c.accent }]}>
+                <Txt variant="label" tone="onAccent">Update exercises &amp; numbers</Txt>
+              </Tap>
+              <Tap onPress={() => applyTemplateUpdate('values')} style={[styles.action, { borderWidth: 1, borderColor: c.line }]}>
+                <Txt variant="label">Update weights &amp; reps only</Txt>
+              </Tap>
+            </Animated.View>
+          )}
+        </View>
+      )}
+      {templateNotice && (
+        <Txt variant="meta" tone="muted" accessibilityLiveRegion="polite" style={{ marginTop: space.m }}>
+          {templateNotice}
+        </Txt>
+      )}
 
       <View style={styles.actions}>
         {!ops.unfinishedWorkouts(db).length && (
@@ -199,9 +310,14 @@ function Detail({ w, from }: { w: Summary; from?: string }) {
           ))}
         </View>
       )}
-      <Tap onPress={share} style={[styles.action, { marginTop: space.s, borderWidth: 1, borderColor: c.line }]}>
-        <Txt variant="label">Share image</Txt>
-      </Tap>
+      <View style={styles.shareActions}>
+        <Tap onPress={share} style={[styles.action, styles.shareAction, { borderWidth: 1, borderColor: c.line }]}>
+          <Txt variant="label">Share image</Txt>
+        </Tap>
+        <Tap onPress={shareText} style={[styles.action, styles.shareAction, { borderWidth: 1, borderColor: c.line }]}>
+          <Txt variant="label">Share text</Txt>
+        </Tap>
+      </View>
       {message && <Txt variant="meta" accessibilityLiveRegion="polite" style={{ marginTop: space.xs }}>{message}</Txt>}
       <Tap
         disabled={deleting === 'done'}
@@ -279,40 +395,88 @@ function VerticalBar({ height, color, index }: { height: number; color: string; 
 
 export function MusclesWorked({ muscles: all }: { muscles: Summary['muscles'] }) {
   const c = useColors();
+  const reduce = useReducedMotion();
   const muscles = all.slice(0, 6);
   const top = muscles[0]?.sets ?? 0;
+  const [view, setView] = useState<'bars' | 'body'>('bars');
   const [open, setOpen] = useState<string | null>(null);
-  const shown = muscles.find((m) => m.muscle === open);
+  const shown = (view === 'body' ? all : muscles).find((m) => open != null && m.muscle.toLowerCase() === open.toLowerCase());
   if (!muscles.length) return null;
+  const switchView = (next: 'bars' | 'body') => {
+    setView(next);
+    if (next === 'bars' && open && !muscles.some((m) => m.muscle.toLowerCase() === open.toLowerCase())) {
+      setOpen(null);
+    }
+  };
   return (
     <View style={[styles.card, { backgroundColor: c.surface }]}>
-      <Txt variant="caps" tone="muted">Muscles worked</Txt>
-      <View style={styles.bars}>
-        {muscles.map((m, i) => (
-          <Tap
-            key={m.muscle}
-            onPress={() => {
-              hapticSelection();
-              setOpen(open === m.muscle ? null : m.muscle);
-            }}
-            accessibilityState={{ expanded: open === m.muscle }}
-            accessibilityLabel={`${m.muscle}, ${m.sets} set${m.sets === 1 ? '' : 's'}`}
-            style={styles.barColumn}
-          >
-            <Txt variant="label">{m.sets}</Txt>
-            <VerticalBar height={Math.max(6, (m.sets / top) * 96)} color={c.heat[Math.max(1, 4 - i)]} index={i} />
-          </Tap>
-        ))}
+      <View style={styles.muscleHead}>
+        <Txt variant="caps" tone="muted">Muscles worked</Txt>
+        <View accessibilityRole="radiogroup" accessibilityLabel="Muscles worked view" style={[styles.segmented, { backgroundColor: c.raised }]}>
+          {(['bars', 'body'] as const).map((mode) => {
+            const active = view === mode;
+            return (
+              <Tap
+                key={mode}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                onPress={() => {
+                  hapticSelection();
+                  switchView(mode);
+                }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                style={[styles.segment, active && { backgroundColor: c.accent }]}
+              >
+                <Txt variant="small" tone={active ? 'onAccent' : 'muted'} style={{ fontWeight: '700' }}>
+                  {mode === 'bars' ? 'Bars' : 'Body'}
+                </Txt>
+              </Tap>
+            );
+          })}
+        </View>
       </View>
-      <View style={styles.barLabels}>
-        {muscles.map((m) => (
-          <Txt key={m.muscle} variant="small" tone={open === m.muscle ? 'text' : 'muted'} numberOfLines={2} android_hyphenationFrequency="normal" style={styles.barLabel} importantForAccessibility="no">
-            {m.muscle[0].toUpperCase() + m.muscle.slice(1)}
-          </Txt>
-        ))}
-      </View>
+      <LayoutAnimationConfig skipEntering>
+        {view === 'bars' ? (
+          <Animated.View key="bars" entering={reduce ? undefined : FadeIn.duration(160)}>
+            <View style={styles.bars}>
+              {muscles.map((m, i) => (
+                <Tap
+                  key={m.muscle}
+                  onPress={() => {
+                    hapticSelection();
+                    setOpen(open === m.muscle ? null : m.muscle);
+                  }}
+                  accessibilityState={{ expanded: open === m.muscle }}
+                  accessibilityLabel={`${m.muscle}, ${m.sets} set${m.sets === 1 ? '' : 's'}`}
+                  style={styles.barColumn}
+                >
+                  <Txt variant="label">{m.sets}</Txt>
+                  <VerticalBar height={Math.max(6, (m.sets / top) * 96)} color={c.heat[Math.max(1, 4 - i)]} index={i} />
+                </Tap>
+              ))}
+            </View>
+            <View style={styles.barLabels}>
+              {muscles.map((m) => (
+                <Txt key={m.muscle} variant="small" tone={open === m.muscle ? 'text' : 'muted'} numberOfLines={2} android_hyphenationFrequency="normal" style={styles.barLabel} importantForAccessibility="no">
+                  {m.muscle[0].toUpperCase() + m.muscle.slice(1)}
+                </Txt>
+              ))}
+            </View>
+          </Animated.View>
+        ) : (
+          <Animated.View key="body" entering={reduce ? undefined : FadeIn.duration(160)} style={{ marginTop: space.s }}>
+            <MuscleMap muscles={all} selected={open} onSelect={setOpen} compact />
+          </Animated.View>
+        )}
+      </LayoutAnimationConfig>
+      {view === 'body' && open && (
+        <View style={[styles.bodySelected, { borderColor: c.line }]}>
+          <Txt variant="label">{(shown?.muscle ?? open)[0].toUpperCase() + (shown?.muscle ?? open).slice(1)}</Txt>
+          <Txt variant="meta" tone="muted">{shown ? `${shown.sets} set${shown.sets === 1 ? '' : 's'}` : '0 sets'}</Txt>
+        </View>
+      )}
       {shown && <MuscleBreakdown key={shown.muscle} muscle={shown} />}
-      <Txt variant="small" tone="muted" style={{ marginTop: space.m }}>Completed normal and drop sets. Primary muscle 1, secondary 0.5. Warm-ups excluded.</Txt>
+      <Txt variant="small" tone="muted" style={{ marginTop: space.m }}>Completed normal, drop and failure sets. Primary muscle 1, secondary 0.5. Warm-ups excluded.</Txt>
     </View>
   );
 }
@@ -340,11 +504,25 @@ function Tile({ label, value, unit, inverted, spoken = value, index = 0 }: { lab
   );
 }
 
-const recorded = (s: Exercise['sets'][number]) => recordedFields(s).map((f) => [f, f === 'comment' ? s.comment! : fieldText(f, s[f])] as const);
+const detailName = (f: Exclude<OptionalField, 'plates'>, scale: IntensityScale) =>
+  f === 'targetRpe' ? (scale === 'rir' ? 'Target RIR' : fieldNames.targetRpe) : f === 'rpe' ? (scale === 'rir' ? 'RIR' : fieldNames.rpe) : fieldNames[f];
+
+const recorded = (s: Exercise['sets'][number], scale: IntensityScale) =>
+  recordedFields(s).map((f) => {
+    if (f === 'comment') return [f, '', s.comment!] as const;
+    const value = f === 'targetRpe' || f === 'rpe' ? formatIntensity(s[f]!, scale) : fieldText(f, s[f]);
+    return [f, detailName(f, scale), value] as const;
+  });
+
+const setTypePrefix = (setType: Exercise['sets'][number]['type']) =>
+  setType === 'warm-up' ? 'W ' : setType === 'drop' ? 'D ' : setType === 'failure' ? 'F ' : '';
+
+const setTypeSpoken = (setType: Exercise['sets'][number]['type']) =>
+  setType === 'warm-up' ? 'Warm-up, ' : setType === 'drop' ? 'Drop set, ' : setType === 'failure' ? 'Failure set, ' : '';
 
 function ExerciseCard({ exercise: e }: { exercise: Exercise }) {
   const c = useColors();
-  const { units } = usePrototype();
+  const { units, intensityScale } = usePrototype();
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState<number | null>(null);
   const values = useMemo(() => e.trend.map((p) => p.value), [e.trend]);
@@ -352,9 +530,9 @@ function ExerciseCard({ exercise: e }: { exercise: Exercise }) {
   const working = done.filter((s) => s.type !== 'warm-up').length;
   const t = e.top && inUnit(e.top, units);
   const estimate = e.top && e.estimate && `${inUnit({ ...e.top, weight: e.estimate }, units).weight.toFixed(1)} ${units.weight}${e.top.bodyWeight ? ' with body weight' : ''}`;
-  const label = (s: (typeof done)[number]) => `${e.records.includes(s.id) ? '◆ ' : s.type === 'warm-up' ? 'W ' : ''}${describeSet(s, e.mode, units)}`;
-  const comments = done.filter((s) => recorded(s).some(([f]) => f === 'comment')).length;
-  const details = done.some((s) => recorded(s).length);
+  const label = (s: (typeof done)[number]) => `${e.records.includes(s.id) ? '◆ ' : ''}${setTypePrefix(s.type)}${describeSet(s, e.mode, units)}`;
+  const comments = done.filter((s) => recorded(s, intensityScale).some(([f]) => f === 'comment')).length;
+  const details = done.some((s) => recorded(s, intensityScale).length);
   const toggle = details ? () => setOpen(!open) : undefined;
   const point = (i: number) => {
     const p = e.trend[i];
@@ -394,7 +572,7 @@ function ExerciseCard({ exercise: e }: { exercise: Exercise }) {
           {done.map((s) => {
             const record = e.records.includes(s.id);
             return (
-              <View key={s.id} accessible accessibilityLabel={`${record ? 'Record, ' : s.type === 'warm-up' ? 'Warm-up, ' : ''}${describeSet(s, e.mode, units)}`} style={[styles.chip, { borderColor: c.line, opacity: s.type === 'warm-up' ? 0.5 : 1 }, record && { backgroundColor: c.accent, borderColor: c.accent }]}>
+              <View key={s.id} accessible accessibilityLabel={`${record ? 'Record, ' : ''}${setTypeSpoken(s.type)}${describeSet(s, e.mode, units)}`} style={[styles.chip, { borderColor: c.line, opacity: s.type === 'warm-up' ? 0.5 : 1 }, record && { backgroundColor: c.accent, borderColor: c.accent }]}>
                 <Txt variant="label" tone={record ? 'onAccent' : 'text'}>{label(s)}</Txt>
               </View>
             );
@@ -414,8 +592,8 @@ function ExerciseCard({ exercise: e }: { exercise: Exercise }) {
             {done.map((s) => (
               <View key={s.id} accessible style={[styles.detail, { borderColor: c.line }]}>
                 <Txt variant="label">{label(s)}</Txt>
-                {recorded(s).map(([f, v]) => (
-                  <Txt key={f} variant="meta" tone={f === 'comment' ? 'text' : 'muted'}>{f === 'comment' ? v : `${fieldNames[f]} ${v}`}</Txt>
+                {recorded(s, intensityScale).map(([f, heading, v]) => (
+                  <Txt key={f} variant="meta" tone={f === 'comment' ? 'text' : 'muted'}>{f === 'comment' ? v : `${heading} ${v}`}</Txt>
                 ))}
               </View>
             ))}
@@ -508,7 +686,12 @@ const styles = StyleSheet.create({
   share: { position: 'absolute', left: -10000, width: 390, padding: space.xl },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: space.m, marginTop: space.l },
   tile: { flexBasis: '45%', flexGrow: 1, borderRadius: radius.l, padding: 18 },
+  delta: { marginTop: space.s, paddingHorizontal: space.xs },
   card: { borderRadius: radius.l, padding: 18, marginTop: space.m },
+  muscleHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.m },
+  segmented: { flexDirection: 'row', borderRadius: radius.pill, padding: 3, gap: 2 },
+  segment: { minHeight: 30, paddingHorizontal: space.m, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
+  bodySelected: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginTop: space.m, paddingTop: space.s, borderTopWidth: StyleSheet.hairlineWidth },
   bars: { flexDirection: 'row', alignItems: 'flex-end', gap: space.s, marginTop: space.l },
   barColumn: { flex: 1, alignItems: 'center', justifyContent: 'flex-end', gap: space.xs },
   bar: { alignSelf: 'stretch', borderRadius: radius.s, transformOrigin: 'bottom' },
@@ -520,8 +703,12 @@ const styles = StyleSheet.create({
   more: { flexDirection: 'row', alignItems: 'center', marginTop: space.s },
   detail: { paddingVertical: space.s, borderTopWidth: StyleSheet.hairlineWidth, gap: space.xs },
   chip: { borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: space.m, minHeight: 36, justifyContent: 'center' },
+  templateHead: { flexDirection: 'row', alignItems: 'center', gap: space.m },
+  templateChoices: { gap: space.s, marginTop: space.m },
   actions: { flexDirection: 'row', gap: space.s, marginTop: space.l },
   action: { minHeight: 56, borderRadius: radius.m, alignItems: 'center' },
+  shareActions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.s, marginTop: space.s },
+  shareAction: { flexGrow: 1, flexBasis: '45%', minWidth: 130, paddingHorizontal: space.s },
   entry: { flexDirection: 'row', gap: space.s, marginTop: space.s },
   scale: { flexDirection: 'row', justifyContent: 'space-between', marginTop: space.xs },
   input: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', borderRadius: radius.s, paddingHorizontal: space.m, minHeight: 48 },

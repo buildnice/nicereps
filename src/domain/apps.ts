@@ -205,7 +205,7 @@ export function* fromStrong(db: Db, [header, ...lines]: (string | null)[][], tim
     if (order === 'Note') return void (e.row[4] = col('Notes'));
     const distance = numbers[distanceColumn];
     out.set(at, e, {
-      type: { W: 'warm-up', D: 'drop' }[order] ?? 'normal',
+      type: { W: 'warm-up', D: 'drop', F: 'failure' }[order] ?? 'normal',
       weight: col(weightColumn),
       unit: weights[weightUnit!],
       reps: col('Reps'),
@@ -226,7 +226,7 @@ const hevyStamp = (v: string | null) => {
   return isStamp(stamp) ? stamp : null;
 };
 const hevyColumns = ['title', 'start_time', 'end_time', 'description', 'exercise_title', 'superset_id', 'exercise_notes', 'set_index', 'set_type', 'reps', 'duration_seconds', 'rpe'];
-const hevyTypes: Record<string, string> = { warmup: 'warm-up', normal: 'normal', dropset: 'drop', failure: 'normal' };
+const hevyTypes: Record<string, string> = { warmup: 'warm-up', normal: 'normal', dropset: 'drop', failure: 'failure' };
 
 export const isHevy = (header: (string | null)[]) => header.includes('exercise_title') && header.includes('set_type');
 
@@ -320,7 +320,7 @@ export function* fromStrengthLog(db: Db, [header, ...lines]: (string | null)[][]
     const assisted = numbers.assistingWeight && `assisted ${numbers.assistingWeight} ${unit}`;
     out.set(at, e, {
       done: !!(numbers.reps || duration || numbers.distanceKM),
-      type: col('warmup') === 'true' ? 'warm-up' : 'normal',
+      type: col('warmup') === 'true' ? 'warm-up' : col('fail') === 'true' ? 'failure' : 'normal',
       weight: numbers.extraWeight ? col('extraWeight') : col('weight'),
       unit,
       reps: col('reps'),
@@ -332,6 +332,66 @@ export function* fromStrengthLog(db: Db, [header, ...lines]: (string | null)[][]
     });
   });
   return { ...out.done(), notes: [`Weights are read as ${unit}, the weight unit in Settings: StrengthLog's export does not say which unit it used`] };
+}
+
+const fitbodColumns = ['Date', 'Exercise', 'Reps', 'Duration(s)', 'Distance(m)', 'isWarmup', 'Note'];
+const fitbodDate = /^(\d{4}-\d{2}-\d{2})[ T]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d+))?(?: ?(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?$/;
+
+const fitbodStamp = (v: string | null, timeZone: string) => {
+  const m = fitbodDate.exec(v?.trim() ?? '');
+  if (!m || !isDate(m[1])) return null;
+  const wall = `${m[1]}T${m[2]}:${m[3]}:${m[4]}`;
+  if (!m[6]) return { date: m[1], startedAt: zoned(wall, timeZone) };
+  const tz = m[6].length === 5 ? `${m[6].slice(0, 3)}:${m[6].slice(3)}` : m[6];
+  const t = Date.parse(`${wall}${m[5] ? `.${m[5]}` : ''}${tz}`);
+  if (!Number.isFinite(t)) return null;
+  const instant = new Date(t);
+  return { date: localDate(instant, timeZone), startedAt: instant.toISOString() };
+};
+
+export const isFitbod = (header: (string | null)[]) =>
+  header.includes('Exercise') && header.includes('isWarmup') && (header.includes('Weight(kg)') || header.includes('Weight(lbs)'));
+
+export function* fromFitbod(db: Db, [header, ...lines]: (string | null)[][], timeZone: string, errors: string[]): Generator<number, Pick<Import, 'tables' | 'exercises'>> {
+  const weightColumn = ['Weight(kg)', 'Weight(lbs)'].find((c) => header.includes(c));
+  const missing = [...fitbodColumns.filter((c) => !header.includes(c)), !weightColumn && 'Weight(kg) or Weight(lbs)'].filter(Boolean);
+  if (missing.length) return errors.push(`This Fitbod export is missing the columns ${missing.join(', ')}`), { tables: [] };
+  const hasMultiplier = header.includes('multiplier');
+  const out = sessions(db, timeZone);
+  yield* each(lines, (cells, i) => {
+    const at = `Fitbod line ${i + 2}`;
+    const col = (c: string) => cells[header.indexOf(c)] || null;
+    const parsed = fitbodStamp(col('Date'), timeZone);
+    const exerciseName = col('Exercise');
+    const warmup = (col('isWarmup') ?? 'false').toLowerCase();
+    const numericCols = [weightColumn!, 'Reps', 'Duration(s)', 'Distance(m)', ...(hasMultiplier ? ['multiplier'] : [])];
+    const numbers = Object.fromEntries(numericCols.map((c) => [c, col(c) === null ? null : Number(col(c))]));
+    const bad = [
+      !parsed && 'Date must be YYYY-MM-DD HH:MM:SS (+0000) or ISO',
+      !exerciseName && 'Exercise is required',
+      !['true', 'false'].includes(warmup) && 'isWarmup must be true or false',
+      numbers.Reps !== null && Number.isFinite(numbers.Reps) && numbers.Reps >= 0 && !Number.isInteger(numbers.Reps) && 'Reps must be a whole number',
+      ...nonNegative(numbers),
+    ].filter(Boolean);
+    if (bad.length) return errors.push(`${at}: ${bad.join('; ')}`);
+    const w = out.workout(at, 'Fitbod Workout', parsed!.date, parsed!.startedAt, parsed!.startedAt, null);
+    if (!w) return;
+    const e = out.exercise(at, w, exerciseName!, exerciseName!);
+    const duration = numbers['Duration(s)'];
+    const distance = numbers['Distance(m)'];
+    out.set(at, e, {
+      type: warmup === 'true' ? 'warm-up' : 'normal',
+      weight: numbers[weightColumn!] === null ? null : String(numbers[weightColumn!]),
+      unit: weightColumn === 'Weight(kg)' ? 'kg' : 'lb',
+      reps: numbers.Reps === null ? null : String(numbers.Reps),
+      duration: duration && duration > 0 ? String(Math.round(duration)) : null,
+      distance: distance && distance > 0 ? String(distance / 1000) : null,
+      distanceUnit: 'km',
+      rpe: null,
+      comment: col('Note'),
+    });
+  });
+  return out.done();
 }
 
 export const isStrongMeasurements = (files: Record<string, string>) => {
