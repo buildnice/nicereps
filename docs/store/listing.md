@@ -20,25 +20,26 @@ nicereps
 nicereps is a fast, offline workout log. Everything stays on your phone: no account, no ads, no analytics and no subscription. It is free and open source under the GPL.
 
 Log a workout
-- Start from a template, repeat a recent workout or start fresh.
-- Sets and reps, timed holds, distance and pace, intervals, and mark-to-complete exercises in one workout.
-- Warm-up and drop sets, supersets, target reps, RPE, notes and the last session's numbers beside each set.
-- A rest timer with sound and vibration that alerts you even when the phone is locked.
-- Plates per side for barbell exercises, with your own bar and plates.
+- Start from a template (with folders and built-in starter packs), repeat a recent workout or start fresh.
+- Sets and reps, timed holds with a count-up stopwatch, distance and pace, intervals, and mark-to-complete exercises in one workout.
+- Warm-up, drop and failure sets, supersets, target rep ranges, RPE or RIR, notes and the last session's numbers beside each set.
+- Plate-aware warm-up generator and visual barbell plate loader using your own bar and plates.
+- A rest timer with sound and vibration that alerts you even when the phone is locked, with Lock Screen and Dynamic Island countdowns.
 - PR badges the moment you beat your best weight, estimated 1RM or hold.
 
 Plan and track
-- A 12-week heatmap of training, with the week ahead planned in place.
+- A 12-week heatmap of training with weekly streaks, with the week ahead planned in place.
 - Templates that repeat weekly, with optional local reminders.
-- Muscle sets for the last 7 days, and a breakdown of each muscle's exercises.
-- Stats: volume by week, month or all time, every lift's estimated 1RM trend and records.
+- Interactive front and back muscle map with recovery status, 7-day / 30-day / all-time sets, and Push/Pull & Upper/Lower balance.
+- Stats: consistency streaks, volume by week, month or all time, readiness insights, and scrubbable e1RM trends and rep maxes for every lift.
+- Built-in 1RM calculators (Epley, Brzycki, Lombardi), back-off and percentage tables, RPE/RIR load grid, and searchable workout history with a monthly calendar.
 - Body measurements with how-to guides, and progress photos that stay on your phone unless you export them.
 
 Your data
 - Works with mobile data and Wi-Fi off.
-- Export everything, photos included, to one ZIP file; import it on another phone.
+- Export everything, photos included, to one ZIP file; import it on another phone, or auto-backup after each workout.
 - Optionally write finished workouts and body weight to Health Connect or Apple Health on your phone, and read body weight from other apps.
-- Bring your history from Strong, Hevy, FitNotes or StrengthLog, or from a spreadsheet using the blank CSV template.
+- Bring your history from Strong, Hevy, FitNotes, StrengthLog or Fitbod, or from a spreadsheet using the blank CSV template.
 - kg or lb, cm or in, km or mi, switched any time without changing what you logged.
 
 Exercise instructions and images come from Free Exercise DB.
